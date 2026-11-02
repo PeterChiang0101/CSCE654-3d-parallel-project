@@ -1,0 +1,36 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ---- local environments / editors ----
+.venv/
+venv/
+.env
+.vscode/
+.idea/
+.DS_Store
+
+# ---- run artifacts ----
+# Sweeps write one directory per config here: rank logs, spec.json,
+# mem_rank*.json, step_env_rank0.json, profiler traces, result summaries.
+results/
+# analysis/aggregate.py default output, and the recipe's default dump_folder
+figs/
+outputs/
+# Slurm stdout/stderr (sbatch -o slurm-%x-%j.out, slurm-comm-%j.out)
+slurm-*.out
+# nsys / torch profiler / compile caches
+*.nsys-rep
+*.ncu-rep
+*.sqlite
+torch_compile_debug/
+
+# ---- generated environment records ----
+# env/setup_perlmutter.sh overwrites these on every machine; the authoritative
+# per-result-set copy is written by slurm/sweep.sbatch into <results>/env/.
+3dpar/env/*.txt

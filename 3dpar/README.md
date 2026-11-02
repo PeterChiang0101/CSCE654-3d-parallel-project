@@ -32,7 +32,8 @@ bash env/setup_perlmutter.sh         # then: source env/perlmutter_env.sh
 python driver/validate.py --sweep smoke
 python driver/validate.py --sweep phase2_intra
 
-# 2. smoke test on 1 node, debug QOS
+# 2. smoke test on 1 node, debug QOS (run from the repo root: the batch scripts
+#    find env/ via $SLURM_SUBMIT_DIR, since Slurm runs a spool copy of the script)
 sbatch -A m5421_g -N 1 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke
 #    -> confirm NCCL_DEBUG=INFO shows the OFI net (not NET/Socket), MFU is plausible (single GPU ~35-50%)
 
