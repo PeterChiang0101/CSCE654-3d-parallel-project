@@ -1,0 +1,106 @@
+# 3D-parallelism crossover study on Perlmutter (LLaMA-3.2-1B, TorchTitan)
+
+Compares DDP / FSDP2 / TP / PP (and a hybrid DP×TP×PP grid) on NERSC Perlmutter A100 nodes:
+throughput, MFU, peak memory, OOM boundaries, intra- vs inter-node sensitivity, and exposed-communication time.
+
+**Written against TorchTitan `main` @ c1522ec (27 Oct 2026), which uses *Python recipes*, not TOML.**
+Nothing here has been run on GPUs yet; first run `driver/validate.py`, then the smoke sweep.
+`FIXES_NEW.md` documents the review that produced the current code.
+
+## Layout
+| Path | Purpose |
+|---|---|
+| `titan_recipes/bench.py` | One recipe `bench_llama3_1b`; reads a JSON spec from `$BENCH_SPEC` (TorchTitan CLI has no `--a.b` flags) |
+| `titan_recipes/synthetic.py` | Random-token dataloader (no I/O, no HF download) |
+| `driver/sweeps.py` | Sweep definitions (baseline, phases 2–6, hybrid) |
+| `driver/run_sweep.py` | Runs each config in a fresh subprocess; classifies OK/OOM/ERROR/TIMEOUT; parses metrics -> `results.jsonl` |
+| `driver/oom_search.py` | Binary search for max sequence length per strategy |
+| `driver/validate.py` | Dry-validates configs with TorchTitan's fake-comm mode (no NCCL) |
+| `slurm/sweep.sbatch`, `slurm/launch_titan.sh` | Allocation wrapper; per-task SLURM->torch.distributed env mapping, optional `nsys` |
+| `slurm/commbench.sbatch`, `microbench/comm_bench.py` | NCCL latency/bandwidth by op and topology (alpha-beta fit) |
+| `analysis/aggregate.py` | Summary table, crossover plots, decision matrix, scaling efficiency |
+| `analysis/trace_overlap.py` | Exposed-comm / overlap / idle (bubble) from profiler Chrome traces |
+| `env/` | One-time setup + per-session environment |
+
+## Workflow
+```bash
+# 0. one time (login node)
+bash env/setup_perlmutter.sh         # then: source env/perlmutter_env.sh
+# the NCCL transport is verified once with check_nccl_transport (see comments in env/)
+
+# 1. validate configs without burning hours (needs one GPU: run inside an allocation)
+python driver/validate.py --sweep smoke
+python driver/validate.py --sweep phase2_intra
+
+# 2. smoke test on 1 node, debug QOS
+sbatch -A <proj>_g -N 1 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke
+#    -> confirm NCCL_DEBUG=INFO shows the OFI net (not NET/Socket), MFU is plausible (single GPU ~35-50%)
+
+# 3. communication microbenchmarks (do these before the sweeps; they explain the results)
+sbatch -A <proj>_g -N 1 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # NVLink, 4 GPUs
+sbatch -A <proj>_g -N 4 --gpus-per-node=1 slurm/commbench.sbatch 1 1     # Slingshot only, 4 GPUs on 4 nodes
+sbatch -A <proj>_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # mixed, 16 GPUs
+
+# 4. sweeps (use --repeats 3; Perlmutter network performance varies run to run)
+sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase0_baseline results/p0
+sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase2_intra  results/p2 --repeats 3
+sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase3_topology results/p3 --repeats 3
+sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase4_weak   results/p4w
+sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase4_strong results/p4s
+sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase5_memory results/p5
+sbatch -A <proj>_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_80g   # 80 GB comparison
+sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase6_profile results/p6
+sbatch -A <proj>_g -N 2 slurm/sweep.sbatch hybrid8 results/h8
+python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom   # inside an allocation
+
+# 5. analysis (anywhere)
+python analysis/aggregate.py results/*/results.jsonl --out figs/
+python analysis/trace_overlap.py results/p6/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz
+```
+Nsight Systems: run the sweep with `--nsys` (it sets `NSYS=1` for every run; `NSYS_DELAY`, `NSYS_DURATION` seconds;
+pick the delay from a pilot run so the window lands in steady state), then
+`nsys stats --report cuda_gpu_kern_sum <file>.nsys-rep`.
+
+## Metrics (what is reported)
+* `tps_per_gpu`, `tflops_per_gpu`, `mfu` — TorchTitan's own log values (median of steady-state steps, first `--warmup` steps dropped).
+  TorchTitan divides by non-data-parallel size, i.e. these are per-GPU; `global_tps = tps_per_gpu * world`.
+  `final_loss` is read from the loss-visible rank (first rank of the last PP stage; rank 0 without PP).
+* `peak_alloc_gib_max_rank` — from per-rank `mem_rank*.json` written at exit (PP stages differ; TorchTitan only logs one rank).
+  The dump also records `device_name` / `total_memory_gib`, and 40 GB and 80 GB rows are never merged.
+* `tokens_per_step` — global tokens per optimizer step (`global_tokens` when set, otherwise the gradient-accumulation group).
+  Every comparison cell holds this fixed.
+* OOM is a first-class result (`status == "OOM"`), detected from the rank logs before timeout, and a mixed repeat group is
+  reported with its worst status plus `n_ok/n`.
+
+## Design decisions you should review (they affect the conclusions)
+1. **Standard mixed precision for every strategy.** `dtype="float32"` keeps fp32 master parameters/gradients/optimizer state,
+   and `mixed_precision_param="bfloat16"` is the compute/parameter copy. The decoder is wrapped by FSDP2 on every path, so
+   this is uniform. Full-bf16 storage is a separate ablation (smaller memory, different numerics) and must not be mixed into
+   the main table.
+2. **All strategies use an untied lm_head.** TorchTitan raises `NotImplementedError` for weight tying + PP, so untying only PP
+   would give it ~+262M extra parameters (1.24B -> ~1.5B). `untie_embeddings=True` is now the default everywhere; FLOPs/token
+   are unchanged, so the parameter count and memory are comparable.
+3. **PP microbatches: `m = pp` by default.** TorchTitan processes `mbs·seq·num_pp_microbatches` tokens per DP rank per step,
+   so a fixed `m` would give PP a different global batch. `m < pp` is a valid bubble experiment and is kept only in the
+   PP-sensitivity sweep (`p2_pp_m*`), where the global batch is fixed.
+4. **Chunked loss (8 chunks) everywhere**, so the 128k-vocab logits do not dominate memory at long context for any strategy.
+   Disable per-spec with `loss_chunks=1` if you want to study that effect.
+5. **`mem_fraction`** caps the CUDA caching allocator only (not CUDA context / NCCL buffers): it emulates a smaller GPU, it is not identical to one.
+   Use the 40 GB vs 80 GB nodes for the real hardware contrast.
+6. **TP with sequence parallel on** (TorchTitan default) — set `sequence_parallel=False` for a plain-TP ablation. TP degree must divide
+   8 KV heads, so the sweeps never emit `tp=16`, and TP appears only in strong scaling (it cannot weak-scale a fixed model).
+7. **"DDP" is FSDP2 replicate-only**, not `torch.nn.parallel.DistributedDataParallel` (recorded as `dp_impl` in every result row).
+8. **Strong scaling** holds `num_tokens_per_train_step` fixed (gradient accumulation makes up the difference); invalid combinations
+   fail at startup and are recorded as `ERROR`. Weak scaling deliberately grows the global batch with DP/PP.
+9. **Topology control.** Phase 3 holds world size = 4 and varies placement (1×4, 2×2, 4×1). Each run records the *step's*
+   `SLURM_STEP_NODELIST` and NCCL environment (`step_env_rank0.json`): dragonfly group placement changes inter-node bandwidth.
+
+## Known gaps / what to verify first on the machine
+* TorchTitan main needs a recent PyTorch *nightly*; confirm the wheel's CUDA runtime is supported by Perlmutter's driver
+  (`nvidia-smi` on a compute node) or pin a TorchTitan release tag and re-check the recipe imports/fields. `setup_perlmutter.sh`
+  pins the TorchTitan commit and writes `env/requirements.lock.txt`.
+* The Slurm launcher maps `SLURM_PROCID/LOCALID` to `RANK/LOCAL_RANK`; confirm GPU binding on a 1-GPU/node and 4-GPU/node run
+  (`--gpu-bind=none` + `LOCAL_RANK` device selection is assumed).
+* `mfu` is `N/A` if TorchTitan thinks quantization is active (not the case here).
+* Synthetic data is pinned host memory; host-to-device copies still count toward step time. Attention uses `varlen`;
+  `flex` needs per-document metadata and is not part of the sweeps.
