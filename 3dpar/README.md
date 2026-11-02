@@ -15,7 +15,7 @@ Nothing here has been run on GPUs yet; first run `driver/validate.py`, then the 
 | `driver/sweeps.py` | Sweep definitions (baseline, phases 2–6, hybrid) |
 | `driver/run_sweep.py` | Runs each config in a fresh subprocess; classifies OK/OOM/ERROR/TIMEOUT; parses metrics -> `results.jsonl` |
 | `driver/oom_search.py` | Binary search for max sequence length per strategy |
-| `driver/validate.py` | Dry-validates configs with TorchTitan's fake-comm mode (no NCCL) |
+| `driver/validate.py` | Dry-validates configs with TorchTitan's fake-comm mode (no NCCL; init only, `--steps 0`) |
 | `slurm/sweep.sbatch`, `slurm/launch_titan.sh` | Allocation wrapper; per-task SLURM->torch.distributed env mapping, optional `nsys` |
 | `slurm/commbench.sbatch`, `microbench/comm_bench.py` | NCCL latency/bandwidth by op and topology (alpha-beta fit) |
 | `analysis/aggregate.py` | Summary table, crossover plots, decision matrix, scaling efficiency |
@@ -28,29 +28,29 @@ Nothing here has been run on GPUs yet; first run `driver/validate.py`, then the 
 bash env/setup_perlmutter.sh         # then: source env/perlmutter_env.sh
 # the NCCL transport is verified once with check_nccl_transport (see comments in env/)
 
-# 1. validate configs without burning hours (needs one GPU: run inside an allocation)
+# 1. validate configs without burning hours (needs one visible GPU: login31 has one, else use an allocation)
 python driver/validate.py --sweep smoke
 python driver/validate.py --sweep phase2_intra
 
 # 2. smoke test on 1 node, debug QOS
-sbatch -A <proj>_g -N 1 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke
+sbatch -A m5421_g -N 1 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke
 #    -> confirm NCCL_DEBUG=INFO shows the OFI net (not NET/Socket), MFU is plausible (single GPU ~35-50%)
 
 # 3. communication microbenchmarks (do these before the sweeps; they explain the results)
-sbatch -A <proj>_g -N 1 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # NVLink, 4 GPUs
-sbatch -A <proj>_g -N 4 --gpus-per-node=1 slurm/commbench.sbatch 1 1     # Slingshot only, 4 GPUs on 4 nodes
-sbatch -A <proj>_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # mixed, 16 GPUs
+sbatch -A m5421_g -N 1 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # NVLink, 4 GPUs
+sbatch -A m5421_g -N 4 --gpus-per-node=1 slurm/commbench.sbatch 1 1     # Slingshot only, 4 GPUs on 4 nodes
+sbatch -A m5421_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # mixed, 16 GPUs
 
 # 4. sweeps (use --repeats 3; Perlmutter network performance varies run to run)
-sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase0_baseline results/p0
-sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase2_intra  results/p2 --repeats 3
-sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase3_topology results/p3 --repeats 3
-sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase4_weak   results/p4w
-sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase4_strong results/p4s
-sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase5_memory results/p5
-sbatch -A <proj>_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_80g   # 80 GB comparison
-sbatch -A <proj>_g -N 4 slurm/sweep.sbatch phase6_profile results/p6
-sbatch -A <proj>_g -N 2 slurm/sweep.sbatch hybrid8 results/h8
+sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase0_baseline results/p0
+sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase2_intra  results/p2 --repeats 3
+sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase3_topology results/p3 --repeats 3
+sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase4_weak   results/p4w
+sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase4_strong results/p4s
+sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase5_memory results/p5
+sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_80g   # 80 GB comparison
+sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase6_profile results/p6
+sbatch -A m5421_g -N 2 slurm/sweep.sbatch hybrid8 results/h8
 python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom   # inside an allocation
 
 # 5. analysis (anywhere)
@@ -80,9 +80,10 @@ pick the delay from a pilot run so the window lands in steady state), then
 2. **All strategies use an untied lm_head.** TorchTitan raises `NotImplementedError` for weight tying + PP, so untying only PP
    would give it ~+262M extra parameters (1.24B -> ~1.5B). `untie_embeddings=True` is now the default everywhere; FLOPs/token
    are unchanged, so the parameter count and memory are comparable.
-3. **PP microbatches: `m = pp` by default.** TorchTitan processes `mbs·seq·num_pp_microbatches` tokens per DP rank per step,
-   so a fixed `m` would give PP a different global batch. `m < pp` is a valid bubble experiment and is kept only in the
-   PP-sensitivity sweep (`p2_pp_m*`), where the global batch is fixed.
+3. **PP microbatches: `m >= pp`, default `m = pp`.** TorchTitan processes `mbs·seq·num_pp_microbatches` tokens per DP rank per
+   step, so a fixed `m` would give PP a different global batch. PyTorch's 1F1B schedule also rejects `m < pp`
+   (`Schedule1F1B: Number of microbatches must be >= number of stages`), so the PP-sensitivity sweep (`p2_pp_m*`)
+   uses `m ∈ {pp, 2pp, 4pp}` at a fixed global batch; `m` below `pp` is not runnable, not merely bubble-dominated.
 4. **Chunked loss (8 chunks) everywhere**, so the 128k-vocab logits do not dominate memory at long context for any strategy.
    Disable per-spec with `loss_chunks=1` if you want to study that effect.
 5. **`mem_fraction`** caps the CUDA caching allocator only (not CUDA context / NCCL buffers): it emulates a smaller GPU, it is not identical to one.

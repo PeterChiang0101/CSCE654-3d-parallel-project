@@ -79,8 +79,11 @@ def phase2_intra():
         yield mk(f"p2_{s}_s{seq}_b{mbs}_{remat}", s, 1, 4, seq_len=seq, mbs=mbs,
                  remat=remat, global_tokens=32 * seq)
     # PP microbatch sensitivity at a fixed global batch: only the bubble /
-    # microbatch granularity changes.  m < pp is intentional here.
-    for m in [1, 2, 4, 8, 16]:
+    # microbatch granularity changes.  PyTorch's 1F1B schedule rejects
+    # n_microbatches < num_stages ("Number of microbatches (m) must be greater
+    # than or equal to the number of stages (pp)"), so pp itself is the smallest
+    # legal point; m = 1, 2 are not runnable (verified with driver/validate.py).
+    for m in [4, 8, 16]:
         yield mk(f"p2_pp_m{m}", "pp", 1, 4, seq_len=4096, mbs=2,
                  pp_microbatches=m, global_tokens=32 * 4096)
 
