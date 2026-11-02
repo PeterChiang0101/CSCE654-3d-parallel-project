@@ -18,8 +18,24 @@
 #SBATCH -J 3dpar
 #SBATCH -o slurm-%x-%j.out
 set -e
-source "$(dirname "$(readlink -f "$0")")/../env/perlmutter_env.sh"
+# Slurm runs the batch script from /var/spool/slurmd/.../slurm_script, so $0 is
+# NOT the submitted file and readlink -f "$0" cannot find env/.  Resolve the repo
+# from the submission directory (submit from the repo root), or pass it explicitly
+# with:  sbatch --export=ALL,REPO_ROOT=/path/to/3dpar ...
+REPO_ROOT="${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}"
+if [ ! -f "$REPO_ROOT/env/perlmutter_env.sh" ]; then
+  echo "ERROR: $REPO_ROOT/env/perlmutter_env.sh not found." >&2
+  echo "       Submit from the repo root:  cd <path>/3dpar && sbatch slurm/sweep.sbatch ..." >&2
+  echo "       or pass:  sbatch --export=ALL,REPO_ROOT=<path>/3dpar ..." >&2
+  exit 1
+fi
+source "$REPO_ROOT/env/perlmutter_env.sh"
 cd "$REPO_ROOT"
+if [ $# -lt 2 ]; then
+  echo "Usage: sbatch ... slurm/sweep.sbatch <sweep> <outdir> [run_sweep.py args]" >&2
+  echo "Sweeps: $(python -c 'import sys; sys.path.insert(0, "driver"); from sweeps import SWEEPS; print(", ".join(SWEEPS))')" >&2
+  exit 1
+fi
 SWEEP=$1; OUT=$2; shift 2
 
 # Record everything needed to reproduce this result set (P2-10).
@@ -33,6 +49,6 @@ mkdir -p "$OUT/env"
 } > "$OUT/env/pip_freeze.txt" 2>&1 || true
 nvidia-smi > "$OUT/env/nvidia_smi.txt" 2>&1 || true
 ( cd "$TORCHTITAN_ROOT" && git rev-parse HEAD ) > "$OUT/env/torchtitan_commit.txt" 2>&1 || true
-cp "$(readlink -f "$0")" "$OUT/env/" 2>/dev/null || true
+cp "$REPO_ROOT/slurm/sweep.sbatch" "$OUT/env/" 2>/dev/null || true
 
 python driver/run_sweep.py --sweep "$SWEEP" --out "$OUT" "$@"
