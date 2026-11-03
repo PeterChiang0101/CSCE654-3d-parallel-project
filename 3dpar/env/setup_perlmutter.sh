@@ -25,9 +25,26 @@ git checkout --detach "$TORCHTITAN_COMMIT"
 # the selected TorchTitan commit documents (RELEASE.md) and that Perlmutter's
 # driver supports; record it below.
 pip install --pre torch --index-url "https://download.pytorch.org/whl/nightly/${CUDA_TAG}"
-pip install -r requirements.txt
-pip install -e .
+pip install --extra-index-url "https://download.pytorch.org/whl/nightly/${CUDA_TAG}" -r requirements.txt
+pip install --no-build-isolation --no-deps -e .
 pip install pandas matplotlib pyyaml
+
+# Ensure no duplicate cu12 NVIDIA/NCCL wheels were pulled in alongside a cu13* torch build
+# (having both nvidia-nccl-cu12 and nvidia-nccl-cu13 in the same venv causes mixed-stack
+# uncertainty depending on import/LD_LIBRARY_PATH order).
+if [[ "$CUDA_TAG" == cu13* ]]; then
+  STRAY_CU12=$(pip list --format=freeze | awk -F== '/^nvidia-.*-cu12==|^cuda-.*-cu12==/ {print $1}')
+  if [ -n "$STRAY_CU12" ]; then
+    echo "Removing stray cu12 wheels from $CUDA_TAG environment: $STRAY_CU12"
+    pip uninstall -y $STRAY_CU12
+  fi
+fi
+NCCL_PKGS=$(pip list --format=freeze | grep -E '^nvidia-nccl-' || true)
+echo "Installed NCCL wheel(s): $NCCL_PKGS"
+if [ "$(echo "$NCCL_PKGS" | sed '/^$/d' | wc -l)" -gt 1 ]; then
+  echo "ERROR: multiple nvidia-nccl-* wheels installed: $NCCL_PKGS" >&2
+  exit 1
+fi
 
 # Reproducibility record: exact code, Python packages, GPU/driver.
 git rev-parse HEAD > "$REPO_ROOT/env/torchtitan_commit.txt"

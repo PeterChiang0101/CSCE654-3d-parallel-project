@@ -49,7 +49,10 @@ class Spec:
     reshard_after_forward: str = "default"
     global_tokens: int = -1         # strong scaling: fixed tokens/step (grad accumulation fills in)
     loss_chunks: int = 8
-    steps: int = 30
+    steps: int = 20                 # driver drops the first 5 (CUDA-graph capture / compile)
+    lr_warmup_steps: int = 2        # short LR warmup so steady-state steps use full LR
+    compile: bool = True            # torch.compile (explicit; TorchTitan default is True)
+    cudagraph: bool = True          # CUDA graph capture of forward_backward (explicit)
     mem_fraction: float = 0.0       # >0: cap CUDA caching allocator (emulates a smaller GPU)
     profile: bool = False
     profile_freq: int = 20
@@ -63,7 +66,7 @@ def load_spec() -> Spec:
     return Spec(**{k: v for k, v in d.items() if k in Spec.__dataclass_fields__})
 
 
-def _register_mem_dump(out_dir: str) -> None:
+def _register_mem_dump(out_dir: str, spec: Spec) -> None:
     """Per-rank peak memory (PP stages differ; torchtitan only logs one rank)."""
     import atexit
 
@@ -73,6 +76,11 @@ def _register_mem_dump(out_dir: str) -> None:
             rank = int(os.environ.get("RANK", 0))
             os.makedirs(out_dir, exist_ok=True)
             props = torch.cuda.get_device_properties(torch.cuda.current_device())
+            try:
+                nccl = torch.cuda.nccl.version()
+                nccl = ".".join(map(str, nccl)) if isinstance(nccl, tuple) else str(nccl)
+            except Exception:
+                nccl = None
             with open(os.path.join(out_dir, f"mem_rank{rank}.json"), "w") as f:
                 json.dump({
                     "rank": rank,
@@ -80,6 +88,12 @@ def _register_mem_dump(out_dir: str) -> None:
                     "max_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
                     "device_name": props.name,
                     "total_memory_gib": props.total_memory / 2**30,
+                    # Software fingerprint: results from different stacks must not be merged.
+                    "torch_version": torch.__version__,
+                    "cuda_version": torch.version.cuda,
+                    "nccl_version": nccl,
+                    "compile": spec.compile,
+                    "cudagraph": spec.cudagraph,
                 }, f)
         except Exception:
             pass
@@ -87,11 +101,43 @@ def _register_mem_dump(out_dir: str) -> None:
     atexit.register(dump)
 
 
+def _set_feature_flag(objs: list[object], names: tuple[str, ...], enabled: bool) -> bool:
+    """Explicitly set a boolean or sub-config toggle across candidate TorchTitan config objects."""
+    changed = False
+    for obj in objs:
+        if obj is None:
+            continue
+        for attr in names:
+            if not hasattr(obj, attr):
+                continue
+            val = getattr(obj, attr)
+            if isinstance(val, bool):
+                setattr(obj, attr, enabled)
+                changed = True
+            elif val is not None:
+                for flag in ("enable", "enabled", "enable_compile", "enable_cuda_graph", "enable_cudagraph"):
+                    if hasattr(val, flag) and isinstance(getattr(val, flag), bool):
+                        setattr(val, flag, enabled)
+                        changed = True
+                if not enabled:
+                    for seq_attr in ("components", "passes", "cudagraph_passes", "targets"):
+                        if hasattr(val, seq_attr) and isinstance(getattr(val, seq_attr), (list, tuple, set)):
+                            setattr(val, seq_attr, type(getattr(val, seq_attr))())
+                            changed = True
+                    if not changed:
+                        try:
+                            setattr(obj, attr, None)
+                            changed = True
+                        except Exception:
+                            pass
+    return changed
+
+
 def bench_llama3_1b() -> Trainer.Config:
     s = load_spec()
     # Dump at the run root, where driver/run_sweep.py looks for them (RUN_DIR is
     # exported by the driver); fall back to out_dir for standalone runs.
-    _register_mem_dump(os.environ.get("RUN_DIR", s.out_dir))
+    _register_mem_dump(os.environ.get("RUN_DIR", s.out_dir), s)
 
     if s.mem_fraction > 0:  # best effort: caps allocator only, not CUDA ctx / NCCL buffers
         import torch
@@ -119,7 +165,18 @@ def bench_llama3_1b() -> Trainer.Config:
         model.enable_weight_tying = False
         model.tok_embeddings.param_init = {"weight": partial(nn.init.normal_, std=1.0)}
 
-    return Trainer.Config(
+    optim_cfg = Optim.Config(
+        optimizer=OptimizersContainer.Config(
+            optimizers=[AdamW.Config(pattern=r".*", lr=3e-4)]
+        ),
+    )
+    # TorchTitan's default lr_scheduler warmup_steps (200) exceeds benchmark step counts,
+    # causing LR to ramp over the whole run and vary with `steps`.  Clamp to lr_warmup_steps.
+    for holder in (optim_cfg, getattr(optim_cfg, "lr_scheduler", None)):
+        if holder is not None and hasattr(holder, "warmup_steps"):
+            setattr(holder, "warmup_steps", min(s.lr_warmup_steps, max(1, s.steps)))
+
+    cfg = Trainer.Config(
         model=model,
         hf_assets_path=os.environ.get(
             "HF_ASSETS",
@@ -130,11 +187,7 @@ def bench_llama3_1b() -> Trainer.Config:
             num_chunks=s.loss_chunks,
             loss_fn=CrossEntropyLoss.Config(global_vocab_size=decoder_vocab_size(model)),
         ),
-        optim=Optim.Config(
-            optimizer=OptimizersContainer.Config(
-                optimizers=[AdamW.Config(pattern=r".*", lr=3e-4)]
-            ),
-        ),
+        optim=optim_cfg,
         training=TrainingConfig(
             num_tokens_per_microbatch_per_dp_rank=s.mbs * s.seq_len,
             num_tokens_per_train_step=s.global_tokens,
@@ -163,3 +216,26 @@ def bench_llama3_1b() -> Trainer.Config:
         checkpointer=None,
         validator=None,
     )
+
+    candidates = [cfg, cfg.training, cfg.parallelism, cfg.model, getattr(cfg, "compile", None)]
+    _set_feature_flag(candidates, ("compile", "enable_compile", "compile_config"), s.compile)
+    _set_feature_flag(
+        candidates,
+        ("cuda_graph", "cudagraph", "enable_cuda_graph", "enable_cudagraph", "cuda_graph_config"),
+        s.cudagraph,
+    )
+    if not s.compile:
+        try:
+            import torch._dynamo
+            torch._dynamo.config.disable = True
+        except Exception:
+            pass
+    if not s.cudagraph:
+        try:
+            import torchtitan.distributed.cuda_graph as cg_mod
+            for fn_name in ("maybe_record_cuda_graph", "apply_cuda_graph", "wrap_cuda_graph"):
+                if hasattr(cg_mod, fn_name):
+                    setattr(cg_mod, fn_name, lambda x, *a, **kw: x)
+        except Exception:
+            pass
+    return cfg

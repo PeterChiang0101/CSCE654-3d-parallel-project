@@ -12,7 +12,7 @@ This tool therefore stops after initialization (`--steps 0`), which is where eve
 constraint is checked. Numerics and pipeline transport need a real run (or
 `--comm-backend real_pp_fake_spmd` for PP, which needs one process per PP stage).
 """
-import argparse, json, os, subprocess, sys, tempfile
+import argparse, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from sweeps import SWEEPS
@@ -46,7 +46,9 @@ for spec in SWEEPS[a.sweep]():
     ok = r.returncode == 0
     bad += not ok
     print(("PASS " if ok else "FAIL ") + spec["name"])
-    if not ok:
+    if ok:
+        shutil.rmtree(spec["out_dir"], ignore_errors=True)
+    else:
         log = Path(spec["out_dir"]) / "validate.log"
         log.write_text(r.stdout + r.stderr)
         print(f"   full output: {log}")

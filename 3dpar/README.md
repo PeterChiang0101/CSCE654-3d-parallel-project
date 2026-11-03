@@ -32,17 +32,20 @@ bash env/setup_perlmutter.sh         # then: source env/perlmutter_env.sh
 python driver/validate.py --sweep smoke
 python driver/validate.py --sweep phase2_intra
 
-# 2. smoke test on 1 node, debug QOS (run from the repo root: the batch scripts
-#    find env/ via $SLURM_SUBMIT_DIR, since Slurm runs a spool copy of the script)
-sbatch -A m5421_g -N 1 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke
-#    -> confirm NCCL_DEBUG=INFO shows the OFI net (not NET/Socket), MFU is plausible (single GPU ~35-50%)
+# 2. smoke test: 1-node (intra-node) AND 2-node (inter-node Slingshot verification)
+#    Run from the repo root: the batch scripts find env/ via $SLURM_SUBMIT_DIR.
+#    Note: 1-node runs only use NVLink/SHM and never initialize NCCL NET, so a 2-node
+#    smoke run is required to verify that Slingshot/OFI (not TCP NET/Socket) is used.
+sbatch -A m5421_g -N 2 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke
+#    -> confirm check_nccl_transport results/smoke/smoke2n_ddp/rank0.log passes,
+#       and MFU is plausible (single GPU ~35-50%)
 
-# 3. communication microbenchmarks (do these before the sweeps; they explain the results)
+# 3. communication microbenchmarks (do these before the sweeps; they calibrate alpha-beta predictions)
 sbatch -A m5421_g -N 1 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # NVLink, 4 GPUs
 sbatch -A m5421_g -N 4 --gpus-per-node=1 slurm/commbench.sbatch 1 1     # Slingshot only, 4 GPUs on 4 nodes
 sbatch -A m5421_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # mixed, 16 GPUs
 
-# 4. sweeps (use --repeats 3; Perlmutter network performance varies run to run)
+# 4. sweeps (use --repeats 3; repeats are outer-looped so they spread across time)
 sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase0_baseline results/p0
 sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase2_intra  results/p2 --repeats 3
 sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase3_topology results/p3 --repeats 3
@@ -55,12 +58,14 @@ sbatch -A m5421_g -N 2 slurm/sweep.sbatch hybrid8 results/h8
 python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom   # inside an allocation
 
 # 5. analysis (anywhere)
-python analysis/aggregate.py results/*/results.jsonl --out figs/
-python analysis/trace_overlap.py results/p6/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz
+python analysis/trace_overlap.py \
+  results/p6/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
+  results/p2/p2_pp_m*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
+  --csv figs/trace_overlap.csv
+python analysis/aggregate.py results/*/results.jsonl \
+  --comm-dir results/comm --overlap-csv figs/trace_overlap.csv --out figs/
 ```
-Nsight Systems: run the sweep with `--nsys` (it sets `NSYS=1` for every run; `NSYS_DELAY`, `NSYS_DURATION` seconds;
-pick the delay from a pilot run so the window lands in steady state), then
-`nsys stats --report cuda_gpu_kern_sum <file>.nsys-rep`.
+Nsight Systems: run `phase6_profile` with `--nsys` (sets `NSYS=1`, passes `--cuda-graph-trace=node --export=sqlite` so kernels inside CUDA graphs are traced individually and exported to `nsys_rank*.sqlite`), then pass `results/p6/*/nsys_rank*.sqlite` (or `.nsys-rep`) directly to `analysis/trace_overlap.py`.
 
 ## Metrics (what is reported)
 * `tps_per_gpu`, `tflops_per_gpu`, `mfu` — TorchTitan's own log values (median of steady-state steps, first `--warmup` steps dropped).

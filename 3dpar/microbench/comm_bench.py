@@ -24,6 +24,49 @@ def timeit(fn, iters, warmup):
     return (time.perf_counter() - t0) / iters
 
 
+def fit_alpha_beta(rows, op_name):
+    """Fit Hockney t(B) = alpha + B / beta separately in latency-bound and bandwidth-bound regimes.
+
+    Fitting a single line only to B >= 1 MiB leaves the intercept alpha poorly
+    determined (dominated by bandwidth jitter at 64M-1G, often going negative).
+    Instead:
+      - Fit alpha from small messages (B <= 64 KiB, where B/beta is negligible
+        or linear over a small range), clamped to >= 0.5 * min(t_small).
+      - Fit 1/beta from large messages (B >= 1 MiB) using the slope of
+        (t - alpha) vs B through the origin: b = sum(B*(t-alpha)) / sum(B^2).
+    """
+    pts = sorted((x["bytes"], x["time_s"], x["busbw_GBps"]) for x in rows if x["op"] == op_name)
+    if not pts:
+        return dict(alpha_us=None, beta_GBps=None, bus_beta_GBps=None, peak_busbw_GBps=None)
+    small = [(b, t) for b, t, _ in pts if b <= 2**16]
+    large = [(b, t, bw) for b, t, bw in pts if b >= 2**20]
+    if not small:
+        small = [(b, t) for b, t, _ in pts[:min(4, len(pts))]]
+    if not large:
+        large = pts[-min(4, len(pts)):]
+
+    min_t = min(t for _, t in small)
+    if len(small) >= 2 and small[-1][0] > small[0][0]:
+        _, a0 = np.polyfit([p[0] for p in small], [p[1] for p in small], 1)
+        alpha_s = float(np.clip(a0, 0.5 * min_t, min_t))
+    else:
+        alpha_s = float(min_t)
+
+    bs = np.array([p[0] for p in large], dtype=np.float64)
+    ts = np.array([p[1] for p in large], dtype=np.float64)
+    rem = np.maximum(ts - alpha_s, 1e-9)
+    slope = float(np.sum(bs * rem) / np.sum(bs * bs)) if len(bs) else 0.0
+    beta_GBps = (1.0 / slope / 1e9) if slope > 0 else None
+    peak_busbw = max(p[2] for p in pts)
+    bus_beta_GBps = float(np.median([p[2] for p in large[-min(3, len(large)):]])) if large else peak_busbw
+    return dict(
+        alpha_us=round(alpha_s * 1e6, 3),
+        beta_GBps=round(beta_GBps, 3) if beta_GBps is not None else None,
+        bus_beta_GBps=round(bus_beta_GBps, 3) if bus_beta_GBps is not None else None,
+        peak_busbw_GBps=round(peak_busbw, 3),
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -66,6 +109,7 @@ def main():
             t_t = torch.tensor([t], device="cuda"); dist.all_reduce(t_t, op=dist.ReduceOp.MAX)
             t = t_t.item()
             rows.append(dict(op=name, bytes=nbytes, time_s=t,
+                             algbw_GBps=nbytes / t / 1e9,
                              busbw_GBps=nbytes * factor / t / 1e9,
                              busbw_formula=f"per-rank bytes * {formula}"))
         del x, ag_out, rs_in, rs_out
@@ -73,13 +117,11 @@ def main():
             del y
         torch.cuda.empty_cache()
     if r == 0:
-        fits = {}
-        for name in {x["op"] for x in rows}:
-            pts = [(x["bytes"], x["time_s"]) for x in rows if x["op"] == name and x["bytes"] >= 2**20]
-            b, a0 = np.polyfit([p[0] for p in pts], [p[1] for p in pts], 1)  # t = a0 + b*bytes
-            fits[name] = dict(alpha_us=a0 * 1e6, beta_GBps=1 / b / 1e9 if b > 0 else None)
+        fits = {name: fit_alpha_beta(rows, name) for name in sorted({x["op"] for x in rows})}
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        json.dump(dict(world=n, nodes=os.environ.get("SLURM_NNODES"),
+        json.dump(dict(world=n,
+                       gpn=int(os.environ.get("SLURM_NTASKS_PER_NODE", os.environ.get("LOCAL_WORLD_SIZE", 1))),
+                       nodes=int(os.environ.get("SLURM_NNODES", 1)),
                        nodelist=os.environ.get("SLURM_STEP_NODELIST")
                                 or os.environ.get("SLURM_JOB_NODELIST"),
                        rows=rows, alpha_beta=fits), open(a.out, "w"), indent=1)

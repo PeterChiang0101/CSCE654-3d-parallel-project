@@ -1,7 +1,10 @@
 #!/usr/bin/env python
-"""Compute compute-vs-communication overlap from TorchTitan/PyTorch-profiler Chrome traces.
+"""Compute compute-vs-communication overlap from PyTorch-profiler Chrome traces AND Nsight Systems traces.
 
+  # PyTorch profiler Chrome traces:
   python analysis/trace_overlap.py results/p6/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz
+  # Nsight Systems SQLite or .nsys-rep files:
+  python analysis/trace_overlap.py results/p6/*/nsys_rank*.sqlite results/p6/*/nsys_rank*.nsys-rep
 
 Per GPU (rank) over the captured window:
   compute_busy  = union of non-NCCL GPU kernels
@@ -9,15 +12,18 @@ Per GPU (rank) over the captured window:
   exposed_comm  = comm time NOT covered by compute  (= what actually blocks progress)
   overlap_ratio = 1 - exposed_comm / comm_total
   idle          = window - union(all kernels)       (pipeline bubble proxy for PP)
-Writes per-rank and per-run CSVs next to the stdout summary (--csv).
+Writes per-rank and per-run CSVs next to the stdout summary (--csv), plus a PP bubble
+validation summary when PP traces are present.
 """
-import argparse, gzip, json, re, sys
+import argparse, gzip, json, re, shutil, sqlite3, subprocess, sys
 from pathlib import Path
 import pandas as pd
 
 KERNEL_CATS = {"kernel", "Kernel", "gpu_user_annotation_kernel"}  # kineto 'kernel' category
 MEMCPY_CATS = {"gpu_memcpy", "memcpy", "gpu_memcpy_d2d"}
+RUNTIME_CATS = {"cuda_runtime", "cuda_driver", "Runtime", "Driver"}
 COLL = re.compile(r"AllReduce|AllGather|ReduceScatter|Broadcast|Reduce|AllToAll", re.I)
+P2P_PAT = re.compile(r"SendRecv|Send|Recv", re.I)
 
 
 def merge(iv):
@@ -27,7 +33,10 @@ def merge(iv):
         else: out.append([s, e])
     return out
 
-def total(iv): return sum(e - s for s, e in iv)
+
+def total(iv):
+    return sum(e - s for s, e in iv)
+
 
 def intersect(a, b):  # both merged & sorted
     i = j = 0; tot = 0.0
@@ -39,13 +48,94 @@ def intersect(a, b):  # both merged & sorted
     return tot
 
 
-def analyze(path: Path):
+def _find_spec(path: Path) -> dict:
+    """Locate spec.json in a parent run directory if present."""
+    for p in [path.parent, *path.parents]:
+        sf = p / "spec.json"
+        if sf.exists():
+            try:
+                return json.loads(sf.read_text())
+            except Exception:
+                return {}
+        if p.name == "results":
+            break
+    return {}
+
+
+def _infer_run_and_rank(path: Path, spec: dict):
+    s = str(path)
+    run = spec.get("name")
+    if not run:
+        m = re.search(r"/([^/]+)/titan_out/", s) or re.search(r"/([^/]+)/nsys_rank\d+", s)
+        run = m.group(1) if m else path.parent.name
+    m_rank = re.search(r"rank(\d+)_trace", s) or re.search(r"nsys_rank(\d+)", s) or re.search(r"rank(\d+)", path.name)
+    rank = int(m_rank.group(1)) if m_rank else None
+    return run, rank
+
+
+def _summarize_intervals(comp, coll, p2p, d2d, path: Path, source: str,
+                         cpu_window_us=None, n_steps: int = 1,
+                         d2d_as_p2p: bool = False):
+    p2p_eff = p2p + (d2d if d2d_as_p2p else [])
+    C, K, P, D = merge(comp), merge(coll), merge(p2p_eff), merge(d2d)
+    allc = merge(comp + coll + p2p_eff)
+    if not allc:
+        return None
+    comm = merge(coll + p2p_eff)
+    gpu_span_us = allc[-1][1] - allc[0][0]
+    # Use the larger of GPU kernel span and CPU step duration so leading/trailing
+    # pipeline bubbles (GPU idle while waiting on upstream/downstream stage) are not clipped.
+    window = max(gpu_span_us, cpu_window_us or 0.0)
+    if window <= 0:
+        return None
+    comm_t = total(comm)
+    exposed = comm_t - intersect(comm, C)
+    spec = _find_spec(path)
+    run, rank = _infer_run_and_rank(path, spec)
+    pp = int(spec.get("pp", 1) or 1)
+    m = int(spec.get("pp_microbatches", 1) or 1)
+    theo_bubble = ((pp - 1) / (m + pp - 1)) if pp > 1 and (m + pp - 1) > 0 else None
+    idle_frac = max(0.0, 1.0 - total(allc) / window)
+    scale = float(max(1, n_steps))
+    return dict(
+        file=str(path),
+        run=run,
+        rank=rank,
+        profiler="nsight" if path.suffix in {".sqlite", ".nsys-rep"} else "kineto",
+        window_source=source,
+        n_steps=n_steps,
+        window_ms=(window / 1e3) / scale,
+        gpu_span_ms=(gpu_span_us / 1e3) / scale,
+        compute_busy_ms=(total(C) / 1e3) / scale,
+        comm_total_ms=(comm_t / 1e3) / scale,
+        coll_ms=(total(K) / 1e3) / scale,
+        p2p_ms=(total(P) / 1e3) / scale,
+        d2d_memcpy_ms=(total(D) / 1e3) / scale,
+        exposed_comm_ms=(exposed / 1e3) / scale,
+        overlap_ratio=(1.0 - exposed / comm_t) if comm_t > 0 else None,
+        exposed_frac_of_window=exposed / window,
+        idle_frac=idle_frac,
+        compute_frac=total(C) / window,
+        pp=pp,
+        pp_microbatches=m if pp > 1 else 1,
+        theoretical_bubble_frac=theo_bubble,
+        bubble_error=(idle_frac - theo_bubble) if theo_bubble is not None else None,
+    )
+
+
+def analyze_chrome(path: Path, d2d_as_p2p: bool = False):
     op = gzip.open if str(path).endswith(".gz") else open
     with op(path, "rt") as f:
-        ev = json.load(f)["traceEvents"]
+        ev = json.load(f).get("traceEvents", [])
 
-    # Use one steady-state iteration when ProfilerStep markers are present;
-    # otherwise keep the whole trace (and say so via window_source).
+    # Find ProfilerStep# intervals on CPU. Because GPU kernels execute asynchronously
+    # after their CPU launch, slicing GPU kernels directly by CPU timestamps [start, end]
+    # includes tail kernels from step k-1 and cuts off the tail of step k (M6).
+    # Instead:
+    #   1. Average over all steady-state active steps (skipping the first step in a
+    #      multi-step trace if >=2 steps exist, to avoid profiler warmup overhead).
+    #   2. Map CPU launches inside those steps to GPU kernels via Kineto's `correlation`
+    #      ID, falling back to timestamp slicing only if correlation IDs are absent.
     step_evs = sorted(
         (e for e in ev
          if e.get("ph") == "X" and e.get("dur", 0) > 0
@@ -53,63 +143,172 @@ def analyze(path: Path):
         key=lambda e: e["ts"],
     )
     source = "whole_trace"
-    if step_evs:
-        last = step_evs[-1]
-        start, end = last["ts"], last["ts"] + last["dur"]
-        step_slice = [e for e in ev if start <= e.get("ts", 0) <= end]
-        if any(e.get("cat") in KERNEL_CATS for e in step_slice):
-            ev = step_slice
-            source = "last_profiler_step"
+    cpu_window_us = None
+    n_steps = 1
+    selected_evs = ev
 
-    comp, coll, p2p = [], [], []
-    for e in ev:
-        if e.get("ph") != "X": continue
-        s, d, n = e["ts"], e.get("dur", 0), e.get("name", "")
-        if d <= 0: continue
+    if step_evs:
+        steady_steps = step_evs[1:] if len(step_evs) >= 2 else step_evs
+        n_steps = len(steady_steps)
+        cpu_start = steady_steps[0]["ts"]
+        cpu_end = steady_steps[-1]["ts"] + steady_steps[-1]["dur"]
+        cpu_window_us = sum(s["dur"] for s in steady_steps)
+
+        # Collect correlation IDs launched on CPU during steady_steps
+        corrs = set()
+        for e in ev:
+            if e.get("ph") != "X" or e.get("cat") not in RUNTIME_CATS:
+                continue
+            ts = e.get("ts", 0)
+            if any(s["ts"] <= ts <= s["ts"] + s["dur"] for s in steady_steps):
+                c = (e.get("args") or {}).get("correlation")
+                if c is not None:
+                    corrs.add(c)
+
+        if corrs:
+            corr_slice = [
+                e for e in ev
+                if e.get("ph") == "X"
+                and (e.get("cat") in KERNEL_CATS or e.get("cat") in MEMCPY_CATS)
+                and (e.get("args") or {}).get("correlation") in corrs
+            ]
+            if any(e.get("cat") in KERNEL_CATS for e in corr_slice):
+                selected_evs = corr_slice
+                source = f"correlated_steps({n_steps})"
+
+        if source == "whole_trace":
+            ts_slice = [e for e in ev if cpu_start <= e.get("ts", 0) <= cpu_end]
+            if any(e.get("cat") in KERNEL_CATS for e in ts_slice):
+                selected_evs = ts_slice
+                source = f"cpu_step_window({n_steps})"
+
+    comp, coll, p2p, d2d = [], [], [], []
+    for e in selected_evs:
+        if e.get("ph") != "X":
+            continue
+        s, d, n = e.get("ts", 0), e.get("dur", 0), str(e.get("name", ""))
+        if d <= 0:
+            continue
         cat = e.get("cat")
         if cat not in KERNEL_CATS:
-            # Some P2P transfers surface as device-to-device memcpy, not nccl*.
+            # Record DtoD memcpy separately (M5): FSDP/tensor ops emit many local DtoD
+            # copies (copy_in/out, cat, view materialization) that are NOT inter-rank P2P.
             if cat in MEMCPY_CATS and ("DtoD" in n or "Device to Device" in n):
-                p2p.append([s, s + d])
+                d2d.append([s, s + d])
             continue
         if "nccl" in n.lower():
-            (p2p if re.search(r"SendRecv|Send|Recv", n, re.I) else coll).append([s, s + d])
+            (p2p if P2P_PAT.search(n) else coll).append([s, s + d])
         else:
             comp.append([s, s + d])
 
-    C, K, P = merge(comp), merge(coll), merge(p2p)
-    allc = merge(comp + coll + p2p)
-    if not allc:
+    return _summarize_intervals(
+        comp, coll, p2p, d2d, path, source,
+        cpu_window_us=cpu_window_us, n_steps=n_steps, d2d_as_p2p=d2d_as_p2p
+    )
+
+
+def analyze_nsys(path: Path, d2d_as_p2p: bool = False):
+    """Analyze an Nsight Systems .sqlite export (or auto-export from .nsys-rep)."""
+    sqlite_path = path
+    if path.suffix == ".nsys-rep":
+        sqlite_path = path.with_suffix(".sqlite")
+        if not sqlite_path.exists() or sqlite_path.stat().st_mtime < path.stat().st_mtime:
+            if not shutil.which("nsys"):
+                print(f"WARN: {path} has no .sqlite and `nsys` is not in PATH", file=sys.stderr)
+                return None
+            r = subprocess.run(
+                ["nsys", "export", "--type", "sqlite", "--force-overwrite", "true",
+                 "-o", str(sqlite_path), str(path)],
+                capture_output=True, text=True,
+            )
+            if r.returncode != 0 or not sqlite_path.exists():
+                print(f"WARN: nsys export failed for {path}: {r.stderr.strip()}", file=sys.stderr)
+                return None
+
+    if not sqlite_path.exists():
         return None
-    comm = merge(coll + p2p)
-    window = allc[-1][1] - allc[0][0]
-    comm_t = total(comm)
-    exposed = comm_t - intersect(comm, C)
-    return dict(file=str(path), window_source=source,
-                window_ms=window / 1e3, compute_busy_ms=total(C) / 1e3,
-                comm_total_ms=comm_t / 1e3, coll_ms=total(K) / 1e3, p2p_ms=total(P) / 1e3,
-                exposed_comm_ms=exposed / 1e3,
-                overlap_ratio=(1 - exposed / comm_t) if comm_t else None,
-                exposed_frac_of_window=exposed / window, idle_frac=1 - total(allc) / window,
-                compute_frac=total(C) / window)
+
+    conn = sqlite3.connect(str(sqlite_path))
+    cur = conn.cursor()
+    tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "CUPTI_ACTIVITY_KIND_KERNEL" not in tables:
+        conn.close()
+        return None
+
+    # Resolve kernel names via StringIds when present
+    if "StringIds" in tables:
+        q_kern = """
+            SELECT k.start, k.end, COALESCE(s.value, CAST(k.shortName AS TEXT))
+            FROM CUPTI_ACTIVITY_KIND_KERNEL k
+            LEFT JOIN StringIds s ON k.shortName = s.id
+            WHERE k.end > k.start
+        """
+    else:
+        q_kern = """
+            SELECT start, end, CAST(shortName AS TEXT)
+            FROM CUPTI_ACTIVITY_KIND_KERNEL
+            WHERE end > start
+        """
+
+    comp, coll, p2p, d2d = [], [], [], []
+    for s_ns, e_ns, name in cur.execute(q_kern):
+        # Convert nanoseconds -> microseconds to match Chrome trace units
+        s_us, e_us = s_ns / 1e3, e_ns / 1e3
+        n = str(name or "")
+        if "nccl" in n.lower():
+            (p2p if P2P_PAT.search(n) else coll).append([s_us, e_us])
+        else:
+            comp.append([s_us, e_us])
+
+    if "CUPTI_ACTIVITY_KIND_MEMCPY" in tables:
+        # copyKind == 8 is CUPTI_ACTIVITY_MEMCPY_KIND_DTOD
+        for s_ns, e_ns, ckind in cur.execute(
+            "SELECT start, end, copyKind FROM CUPTI_ACTIVITY_KIND_MEMCPY WHERE end > start"
+        ):
+            if ckind == 8:
+                d2d.append([s_ns / 1e3, e_ns / 1e3])
+
+    conn.close()
+    return _summarize_intervals(
+        comp, coll, p2p, d2d, path, "nsys_sqlite",
+        cpu_window_us=None, n_steps=1, d2d_as_p2p=d2d_as_p2p
+    )
+
+
+def analyze(path: Path, d2d_as_p2p: bool = False):
+    if path.suffix in {".sqlite", ".nsys-rep"}:
+        return analyze_nsys(path, d2d_as_p2p=d2d_as_p2p)
+    return analyze_chrome(path, d2d_as_p2p=d2d_as_p2p)
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("traces", nargs="+"); ap.add_argument("--csv", default="trace_overlap.csv")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("traces", nargs="+", help="Chrome trace (.json/.json.gz) or Nsight (.sqlite/.nsys-rep) files")
+    ap.add_argument("--csv", default="trace_overlap.csv")
+    ap.add_argument("--d2d-as-p2p", action="store_true",
+                    help="Count DtoD memcpy kernels as P2P comm (off by default to avoid counting FSDP local copies)")
     a = ap.parse_args()
-    rows = [r for r in (analyze(Path(p)) for p in a.traces) if r]
+    rows = [r for r in (analyze(Path(p), d2d_as_p2p=a.d2d_as_p2p) for p in a.traces) if r]
     if not rows:
         sys.exit("no usable traces")
     df = pd.DataFrame(rows)
-    df["run"] = df["file"].str.extract(r"/([^/]+)/titan_out/")
-    df["rank"] = pd.to_numeric(df["file"].str.extract(r"rank(\d+)_trace")[0], errors="coerce")
     df.to_csv(a.csv, index=False)
 
     cols = ["window_ms", "compute_frac", "exposed_frac_of_window", "overlap_ratio", "idle_frac"]
     ranked = df.dropna(subset=["rank", "run"]).copy()
     if len(ranked):
         ranked["rank"] = ranked["rank"].astype(int)
-        per_rank = ranked.groupby(["run", "rank"])[cols].mean().round(3)
+        per_rank = ranked.groupby(["run", "profiler", "rank"])[cols].mean().round(3)
         per_rank.to_csv(a.csv.replace(".csv", "_per_rank.csv"))
         print(per_rank.to_string())
-    print(df.groupby("run")[cols].agg(["mean", "min", "max"]).round(3).to_string())
+    print(df.groupby(["run", "profiler"])[cols].agg(["mean", "min", "max"]).round(3).to_string())
+
+    # PP bubble validation summary (Proposal Gap #2): compare measured idle_frac with (p-1)/(m+p-1)
+    pp_df = df[df["pp"] > 1].copy()
+    if len(pp_df):
+        pp_cols = ["pp", "pp_microbatches", "idle_frac", "theoretical_bubble_frac", "bubble_error", "compute_frac"]
+        pp_summary = pp_df.groupby(["run", "profiler"])[pp_cols].mean().round(4)
+        pp_csv = a.csv.replace(".csv", "_pp_bubble.csv")
+        pp_summary.to_csv(pp_csv)
+        print("\n=== Pipeline Bubble Validation (measured idle_frac vs theoretical (p-1)/(m+p-1)) ===")
+        print(pp_summary.to_string())

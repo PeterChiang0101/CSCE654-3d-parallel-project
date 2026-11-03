@@ -27,8 +27,16 @@ if [ $# -lt 2 ]; then
   echo "Usage: sbatch ... slurm/commbench.sbatch <gpus_per_node> <ntasks_per_node>" >&2
   exit 1
 fi
-srun --gpus-per-node="$1" --ntasks-per-node="$2" --gpu-bind=none --kill-on-bad-exit=1 bash -c '
+CPUS_PER_TASK=$(( 128 / $2 ))
+srun --gpus-per-node="$1" --ntasks-per-node="$2" -c "$CPUS_PER_TASK" --cpu-bind=cores --gpu-bind=none --kill-on-bad-exit=1 bash -c '
   export MASTER_ADDR=$(scontrol show hostnames "$SLURM_STEP_NODELIST" | head -n1)
   export MASTER_PORT=29511
   export RANK=$SLURM_PROCID WORLD_SIZE=$SLURM_NTASKS LOCAL_RANK=$SLURM_LOCALID
-  python microbench/comm_bench.py --out results/comm/N${SLURM_NNODES}_g${SLURM_NTASKS_PER_NODE}.json'
+  NUMA_PREFIX=""
+  if command -v numactl >/dev/null 2>&1 && [ -n "${LOCAL_RANK:-}" ]; then
+    NUMA_NODE=$(( 3 - (LOCAL_RANK % 4) ))
+    if [ "$NUMA_NODE" -ge 0 ] && numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" true >/dev/null 2>&1; then
+      NUMA_PREFIX="numactl --cpunodebind=$NUMA_NODE --membind=$NUMA_NODE"
+    fi
+  fi
+  exec $NUMA_PREFIX python microbench/comm_bench.py --out results/comm/N${SLURM_NNODES}_g${SLURM_NTASKS_PER_NODE}.json'
