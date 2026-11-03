@@ -33,16 +33,34 @@ rows = [r for f in a.files for r in read_rows(f)]
 if not rows:
     raise SystemExit("no complete JSON lines in: " + ", ".join(map(str, a.files)))
 df = pd.DataFrame(rows)
+if "name" in df.columns:
+    # Later runs of the same named config (e.g. after retrying an ERROR/TIMEOUT)
+    # supersede earlier attempts.
+    df = df.drop_duplicates(subset=["name"], keep="last").reset_index(drop=True)
 
 # ---- schema: columns a run may not have produced ---------------------------
 for c in ["strategy", "topo", "seq_len", "mbs", "remat", "mem_fraction",
-          "pp_microbatches", "tp", "pp", "world", "global_tokens", "device_name"]:
+          "pp_microbatches", "dp_replicate", "dp_shard", "tp", "pp", "world",
+          "global_tokens", "device_name"]:
     if c not in df: df[c] = None
 for c in ["global_tps", "mfu", "tflops_per_gpu",
           "peak_alloc_gib_max_rank", "peak_reserved_gib_max_rank"]:
     if c not in df: df[c] = float("nan")
 
 num = lambda c: pd.to_numeric(df[c], errors="coerce")
+
+# Distinguish 3D hybrid grids (e.g. hybrid8's (dp,tp,pp) combinations) so they
+# are not collapsed into a single "hybrid" bucket during grouping or plotting.
+is_hybrid = df["strategy"] == "hybrid"
+if is_hybrid.any():
+    dp_deg = (num("dp_replicate").fillna(1) * num("dp_shard").fillna(1).clip(lower=1)).astype(int)
+    tp_deg = num("tp").fillna(1).astype(int)
+    pp_deg = num("pp").fillna(1).astype(int)
+    df.loc[is_hybrid, "strategy"] = (
+        "hybrid_dp" + dp_deg[is_hybrid].astype(str)
+        + "_tp" + tp_deg[is_hybrid].astype(str)
+        + "_pp" + pp_deg[is_hybrid].astype(str)
+    )
 
 # Global tokens per optimizer step.  TorchTitan's num_tokens_per_train_step is
 # already the global per-step count; -1 means one gradient-accumulation group
@@ -65,10 +83,11 @@ def combine_status(s):
     return "OK" if all(v == "OK" for v in vals) else max(vals, key=lambda v: STATUS_RANK.get(v, 99))
 
 
-NUM_KEYS = ["seq_len", "mbs", "mem_fraction", "pp_microbatches", "world",
-            "tokens_per_step"]
+NUM_KEYS = ["seq_len", "mbs", "mem_fraction", "pp_microbatches",
+            "dp_replicate", "dp_shard", "tp", "pp", "world", "tokens_per_step"]
 keys = ["strategy", "topo", "seq_len", "mbs", "remat", "mem_fraction",
-        "pp_microbatches", "world", "tokens_per_step"]
+        "pp_microbatches", "dp_replicate", "dp_shard", "tp", "pp",
+        "world", "tokens_per_step"]
 if df["device_name"].notna().any():
     keys.insert(1, "device_name")   # never merge 40 GB and 80 GB points
 # Missing keys use a sentinel; numeric keys stay numeric so plots/CSV behave.
@@ -82,12 +101,24 @@ g = (df.assign(**filled)
             mfu=("mfu", "median"), tflops_per_gpu=("tflops_per_gpu", "median"),
             peak_gib=("peak_alloc_gib_max_rank", "max")).reset_index())
 
-# ---- scaling efficiency vs a one-GPU run at the same global batch ----------
-base = (g[(g.strategy == "single") & (g.status == "OK")]
+# ---- scaling efficiency vs a one-GPU run -----------------------------------
+# Strong scaling matches exact global batch (tokens_per_step); weak scaling
+# (where global tokens grow with world) falls back to matching per-GPU work
+# (seq_len, mbs, remat, device_name).
+base = (g[(g.strategy == "single") & (g.status == "OK") & (g.mem_fraction <= 0)]
         .rename(columns={"global_tps": "single_tps"}))
 merge_keys = [k for k in ["seq_len", "mbs", "remat", "tokens_per_step", "device_name"]
               if k in g.columns and k in base.columns]
-g = g.merge(base[merge_keys + ["single_tps"]], on=merge_keys, how="left")
+base_strong = base.groupby(merge_keys, dropna=False)["single_tps"].median().reset_index()
+g = g.merge(base_strong, on=merge_keys, how="left")
+weak_keys = [k for k in ["seq_len", "mbs", "remat", "device_name"]
+             if k in g.columns and k in base.columns]
+if weak_keys and g["single_tps"].isna().any():
+    base_weak = (base.groupby(weak_keys, dropna=False)["single_tps"]
+                     .median().reset_index()
+                     .rename(columns={"single_tps": "_single_tps_weak"}))
+    g = g.merge(base_weak, on=weak_keys, how="left")
+    g["single_tps"] = g["single_tps"].fillna(g.pop("_single_tps_weak"))
 g["scaling_efficiency"] = g["global_tps"] / (g["world"] * g["single_tps"])
 g.to_csv(out / "summary.csv", index=False)
 

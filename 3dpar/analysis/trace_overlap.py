@@ -46,14 +46,20 @@ def analyze(path: Path):
 
     # Use one steady-state iteration when ProfilerStep markers are present;
     # otherwise keep the whole trace (and say so via window_source).
-    steps = sorted(e["ts"] for e in ev
-                   if e.get("ph") == "X"
-                   and str(e.get("name", "")).startswith("ProfilerStep#"))
+    step_evs = sorted(
+        (e for e in ev
+         if e.get("ph") == "X" and e.get("dur", 0) > 0
+         and str(e.get("name", "")).startswith("ProfilerStep#")),
+        key=lambda e: e["ts"],
+    )
     source = "whole_trace"
-    if len(steps) >= 2:
-        start, end = steps[-2], steps[-1]
-        ev = [e for e in ev if start <= e.get("ts", 0) <= end]
-        source = "last_profiler_step"
+    if step_evs:
+        last = step_evs[-1]
+        start, end = last["ts"], last["ts"] + last["dur"]
+        step_slice = [e for e in ev if start <= e.get("ts", 0) <= end]
+        if any(e.get("cat") in KERNEL_CATS for e in step_slice):
+            ev = step_slice
+            source = "last_profiler_step"
 
     comp, coll, p2p = [], [], []
     for e in ev:
@@ -67,7 +73,7 @@ def analyze(path: Path):
                 p2p.append([s, s + d])
             continue
         if "nccl" in n.lower():
-            (p2p if re.search("SendRecv|Send|Recv", n) else coll).append([s, s + d])
+            (p2p if re.search(r"SendRecv|Send|Recv", n, re.I) else coll).append([s, s + d])
         else:
             comp.append([s, s + d])
 
@@ -91,7 +97,7 @@ def analyze(path: Path):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("traces", nargs="+"); ap.add_argument("--csv", default="trace_overlap.csv")
     a = ap.parse_args()
-    rows = [r for p in a.traces if (r := analyze(Path(p)))]
+    rows = [r for r in (analyze(Path(p)) for p in a.traces) if r]
     if not rows:
         sys.exit("no usable traces")
     df = pd.DataFrame(rows)

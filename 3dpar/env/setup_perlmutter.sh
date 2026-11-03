@@ -2,7 +2,7 @@
 # One-time setup. Run on a login node. Edit CUDA_TAG to match the driver (check `nvidia-smi` on a
 # compute node: driver must support the CUDA runtime of the wheel).
 set -ex
-CUDA_TAG=${CUDA_TAG:-cu128}
+CUDA_TAG=${CUDA_TAG:-cu132}
 TORCHTITAN_COMMIT=${TORCHTITAN_COMMIT:-c1522ec}
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export TORCHTITAN_ROOT="${TORCHTITAN_ROOT:-$SCRATCH/torchtitan}"

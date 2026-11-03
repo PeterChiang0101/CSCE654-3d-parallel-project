@@ -120,7 +120,8 @@ def run_one(spec: dict, out_root: Path, timeout: int, warmup: int, extra_env=Non
     # Stable job-scoped port base: str hash() is randomized per process, so two
     # concurrent sweeps could collide.
     h = int(hashlib.sha1(spec["name"].encode()).hexdigest(), 16) % 1000
-    env["MASTER_PORT"] = str(29500 + int(os.environ.get("SLURM_JOB_ID", "0")) % 1000 + h)
+    job_id = int(os.environ.get("SLURM_JOB_ID") or 0)
+    env["MASTER_PORT"] = str(29500 + job_id % 1000 + h)
     if "SLURM_JOB_ID" in os.environ:
         cmd = ["srun", "-N", str(nodes), "--ntasks-per-node", str(gpn), "--gpus-per-node", str(gpn),
                "--gpu-bind=none", "-c", "32", "--kill-on-bad-exit=1",
@@ -184,6 +185,13 @@ def read_jsonl(path: Path):
             continue
 
 
+def write_result(path: Path, res: dict):
+    """Write result to results.jsonl, replacing any prior attempt with the same name."""
+    prior = [r for r in read_jsonl(path) if r.get("name") != res.get("name")]
+    prior.append(res)
+    path.write_text("".join(json.dumps(r) + "\n" for r in prior))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sweep", required=True, choices=SWEEPS)
@@ -192,7 +200,7 @@ def main():
     ap.add_argument("--warmup", type=int, default=10, help="steps to discard")
     ap.add_argument("--repeats", type=int, default=1)
     ap.add_argument("--only", default="", help="substring filter on run name")
-    ap.add_argument("--max-nodes", type=int, default=int(os.environ.get("SLURM_JOB_NUM_NODES", 1)))
+    ap.add_argument("--max-nodes", type=int, default=int(os.environ.get("SLURM_JOB_NUM_NODES") or 1))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--nsys", action="store_true", help="wrap ranks in nsys")
@@ -200,7 +208,10 @@ def main():
 
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     rj = out / "results.jsonl"
-    done = {r["name"] for r in read_jsonl(rj)} if not a.force else set()
+    # Only skip runs that finished with a terminal benchmark outcome (OK or OOM);
+    # transient ERROR / TIMEOUT runs are retried automatically on rerun.
+    done = ({r["name"] for r in read_jsonl(rj) if r.get("status") in {"OK", "OOM"}}
+            if not a.force else set())
     runs = [s for s in SWEEPS[a.sweep]() if a.only in s["name"] and s["nodes"] <= a.max_nodes]
     print(f"{len(runs)} configs x {a.repeats} repeats; {len(done)} already done")
     for spec in runs:
@@ -212,8 +223,7 @@ def main():
                 print(json.dumps(spec_r)); continue
             res = run_one(spec_r, out, a.timeout, a.warmup,
                           extra_env={"NSYS": "1"} if a.nsys else None)
-            with open(rj, "a") as f:
-                f.write(json.dumps(res) + "\n")
+            write_result(rj, res)
             print(f"[{res['status']:7}] {res['name']:40} tps/gpu={res.get('tps_per_gpu')} "
                   f"mfu={res.get('mfu')} peak={res.get('peak_alloc_gib_max_rank')}", flush=True)
 

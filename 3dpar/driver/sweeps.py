@@ -97,6 +97,7 @@ def phase3_topology():
 
 def phase4_weak():
     """Per-GPU work constant; global tokens grow with DP/PP (not TP)."""
+    yield mk("p4w_single_n0", "single", 1, 1, seq_len=4096, mbs=2)
     for n, s in product([1, 2, 4], ["ddp", "fsdp", "pp"]):
         yield mk(f"p4w_{s}_n{n}", s, n, 4, seq_len=4096, mbs=2)
 
