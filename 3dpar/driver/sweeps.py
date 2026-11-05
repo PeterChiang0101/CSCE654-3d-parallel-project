@@ -86,6 +86,11 @@ def smoke():
         kw = dict(seq_len=2048, mbs=2, steps=12)
         if s == "pp":
             kw["pp_microbatches"] = 8   # m = pp
+            # Cross-node P2P inside a CUDA graph deadlocks on this stack (the
+            # captured replay never completes, so the following grad-norm
+            # all_reduce never starts and the NCCL watchdog aborts at 100s).
+            # 1-node PP graphs are fine; only the inter-node P2P path is affected.
+            kw["cudagraph"] = False
         yield mk(f"smoke2n_{s}", s, 2, 4, **kw)
     yield mk("smoke2n_tp_2x1", "tp", 2, 1, seq_len=2048, mbs=2, steps=12)
 
