@@ -67,6 +67,21 @@ python analysis/aggregate.py results/*/results.jsonl \
 ```
 Nsight Systems: run `phase6_profile` with `--nsys` (sets `NSYS=1`, passes `--cuda-graph-trace=node --export=sqlite` so kernels inside CUDA graphs are traced individually and exported to `nsys_rank*.sqlite`), then pass `results/p6/*/nsys_rank*.sqlite` (or `.nsys-rep`) directly to `analysis/trace_overlap.py`.
 
+### Step 3 result: communication microbenchmarks (`results/comm/`)
+Ran on real Perlmutter A100 nodes (`check_nccl_transport` confirmed Slingshot/OFI, not TCP, for the multi-node cases). Peak achieved bus bandwidth and alpha-beta fit per topology:
+
+| Topology | world | `all_reduce` busbw | `all_gather`/`reduce_scatter` busbw | `p2p_ring` busbw | all_reduce alpha |
+|---|---|---|---|---|---|
+| `N1_g4` — 4 GPUs, 1 node (NVLink only) | 4 | 218.2 GB/s | 203.9 / 216.8 GB/s | 81.0 GB/s | 54.4 µs |
+| `N4_g1` — 4 GPUs, 4 nodes, 1 GPU/node (Slingshot only) | 4 | 18.5 GB/s | 17.8 / 18.4 GB/s | 19.2 GB/s | 52.9 µs |
+| `N4_g4` — 16 GPUs, 4 nodes, 4 GPU/node (mixed NVLink+Slingshot) | 16 | 70.3 GB/s | 72.3 / 70.8 GB/s | 23.1 GB/s | 59.6 µs |
+
+**Takeaways:**
+* **NVLink is ~12x faster than Slingshot** for collective bandwidth (218 vs 18.5 GB/s all_reduce busbw), but latency (alpha) is similar (~53-60 µs) for all three topologies — collectives are bandwidth-bound at the message sizes tested, not latency-bound.
+* **Mixed intra+inter-node (`N4_g4`) sits between the two single-fabric cases**, as expected for hierarchical (NVLink-then-Slingshot) ring/tree algorithms: ~3.8x faster than pure-Slingshot `N4_g1` but ~3.1x slower than pure-NVLink `N1_g4`, since every collective now has to cross the slower inter-node hop.
+* These alpha-beta fits are the calibration inputs for `analysis/aggregate.py`'s crossover predictions — **DP/FSDP communication that stays intra-node should scale far better than any configuration that forces an inter-node all-reduce/all-gather**, which directly motivates Phase 3's topology sweep (1x4 vs 2x2 vs 4x1 placement at fixed world size).
+* `p2p_ring` (used for PP send/recv) is far less sensitive to fabric than the collectives: Slingshot p2p (19.2 GB/s) is closer to NVLink p2p (81.0 GB/s, only ~4.2x) than the collective gap (~12x), consistent with p2p being a single point-to-point transfer rather than an all-to-all pattern that saturates multiple NVLink/NIC links at once.
+
 ## Metrics (what is reported)
 * `tps_per_gpu`, `tflops_per_gpu`, `mfu` — TorchTitan's own log values (median of steady-state steps, first `--warmup` steps dropped).
   TorchTitan divides by non-data-parallel size, i.e. these are per-GPU; `global_tps = tps_per_gpu * world`.
