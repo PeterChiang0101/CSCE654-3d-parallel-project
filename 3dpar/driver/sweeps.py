@@ -64,6 +64,11 @@ def mk(name, strategy, nodes, gpn, **kw):
         raise ValueError(
             f"{name}: tp={d['tp']} exceeds the {KV_HEADS_1B} KV heads of LLaMA-3.2-1B"
         )
+    # Keep multi-node PP off CUDA graphs by default (inter-node P2P has been
+    # unstable on this stack; see smoke2n_pp and the GDR workaround in
+    # driver/run_sweep.py).  Callers can opt back in explicitly.
+    if d["pp"] > 1 and nodes > 1 and "cudagraph" not in kw:
+        d["cudagraph"] = False
     d["name"] = name
     return d
 
@@ -86,10 +91,9 @@ def smoke():
         kw = dict(seq_len=2048, mbs=2, steps=12)
         if s == "pp":
             kw["pp_microbatches"] = 8   # m = pp
-            # Cross-node P2P inside a CUDA graph deadlocks on this stack (the
-            # captured replay never completes, so the following grad-norm
-            # all_reduce never starts and the NCCL watchdog aborts at 100s).
-            # 1-node PP graphs are fine; only the inter-node P2P path is affected.
+            # Cross-node PP runs with CUDA graphs off by default (inter-node
+            # P2P has been unstable on this stack); the OFI GDR-send hang is
+            # worked around per-run in driver/run_sweep.py.
             kw["cudagraph"] = False
         yield mk(f"smoke2n_{s}", s, 2, 4, **kw)
     yield mk("smoke2n_tp_2x1", "tp", 2, 1, seq_len=2048, mbs=2, steps=12)

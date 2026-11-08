@@ -206,7 +206,8 @@ def _terminate(p: subprocess.Popen, use_srun: bool):
 
 
 def run_one(spec: dict, out_root: Path, timeout: int, warmup: int, extra_env=None,
-            allow_socket: bool = False, sw: dict = None):
+            allow_socket: bool = False, sw: dict = None,
+            multi_node_defaults: bool = True):
     run_dir = (out_root / spec["name"]).resolve()
     if run_dir.exists():
         shutil.rmtree(run_dir)
@@ -228,6 +229,15 @@ def run_one(spec: dict, out_root: Path, timeout: int, warmup: int, extra_env=Non
     job_id = int(os.environ.get("SLURM_JOB_ID") or 0)
     env["MASTER_PORT"] = str(29500 + job_id % 1000 + h)
     pp = int(spec.get("pp", 1))
+    tp = int(spec.get("tp", 1))
+    if multi_node_defaults and nodes > 1 and (tp > 1 or pp > 1):
+        # aws-ofi-nccl's GPU-Direct RDMA path hangs on cross-node TP
+        # (all-reduce) and PP (send/recv) with GDR fully on: both abort or hit
+        # the NCCL watchdog.  Forcing the read side through host memory
+        # (NCCL_NET_GDR_READ=0) makes both pass (see
+        # results/collective_tests).  Do NOT apply this to FSDP/HSDP yet: that
+        # would mix a different transport into their scaling numbers.
+        env.setdefault("NCCL_NET_GDR_READ", "0")
     schedule = spec.get("pp_schedule", "1F1B")
     loss_rank = ((world // pp) * (pp - 1)
                  if pp > 1 and schedule not in {"ZBVZeroBubble", "DualPipeV"} else 0)

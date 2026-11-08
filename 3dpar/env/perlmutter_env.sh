@@ -14,17 +14,21 @@ export PYTORCH_ALLOC_CONF=expandable_segments:True   # same as torchtitan's run_
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN}                # set INFO once and confirm the OFI/libfabric net is used
 
 # --- Slingshot-11 / NCCL transport -------------------------------------------
-# Load NERSC's aws-ofi-nccl plugin module when available, and also add standard
-# Cray/NERSC plugin locations to LD_LIBRARY_PATH so pip-installed torch's NCCL
-# finds libnccl-net.so instead of silently falling back to TCP over hsn.
-module load nccl-plugin 2>/dev/null || module load cray-nccl-plugin 2>/dev/null || true
-for _d in /opt/cray/pe/nccl-plugin/*/lib /opt/cray/pe/aws-ofi-nccl/*/lib \
-          /global/common/software/nersc*/nccl-plugin/*/lib; do
-  if [ -d "$_d" ]; then
+# NERSC installs the AWS-OFI (libfabric) NCCL NET plugin under <nccl>/plugin/lib;
+# there is no `nccl-plugin` module.  Add the newest plugin dir to
+# LD_LIBRARY_PATH so pip-installed torch's NCCL can dlopen libnccl-net.so.
+# Do NOT add <nccl>/lib itself: that would shadow the libnccl that torch was
+# built against (e.g. the 2.29 module lib vs torch's bundled 2.32).
+for _base in /global/common/software/nersc*/nccl /opt/cray/pe/aws-ofi-nccl \
+             /opt/cray/pe/nccl-plugin; do
+  [ -d "$_base" ] || continue
+  _d=$(find "$_base" -maxdepth 6 -name libnccl-net.so -printf '%h\n' 2>/dev/null \
+       | sort -V | tail -n1)
+  if [ -n "$_d" ]; then
     export LD_LIBRARY_PATH="$_d:${LD_LIBRARY_PATH:-}"
   fi
 done
-unset _d
+unset _base _d
 
 # Enforce the OFI/libfabric plugin when running across nodes (can be overridden
 # via NCCL_NET="" for local debugging). If the plugin is missing on a multi-node
