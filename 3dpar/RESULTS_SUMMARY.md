@@ -1,6 +1,6 @@
 # Results Summary
 
-_Generated 2026-11-07 from `results/*/results.jsonl` (supersedes the 2026-11-06 draft; updated after the 80 GB reruns of `p4w_n4`, `p4s_n1`/`n4`, and `p5_s16384`)._
+_Generated 2026-11-08 from `results/*/results.jsonl` (supersedes the 2026-11-07 draft; includes the 80 GB reruns of `p4w_n4`, `p4s_n1`/`n4`, `p5_s16384`, and the cross-node TP workaround refresh of `p4s_tp_2x4`)._
 
 ## Status
 
@@ -9,8 +9,9 @@ _Generated 2026-11-07 from `results/*/results.jsonl` (supersedes the 2026-11-06 
   repeats), `p3_1x4` (10 cfg x 3), `p4w_n1`/`p4w_n2`/`p4w_n4`, `p4s_n1`/`n2`/`n4`,
   `p5_s2048`/`s8192`/`s16384` (1 repeat each).
 - **Partial:** `p3_2x2` and `p3_4x1`: FSDP/PP and (at 2x2) DDP/HSDP are in, but
-  cross-node TP and 4-node DDP/HSDP fail (see Issues). `p4s_tp_2x4` also fails
-  (same cross-node all-reduce timeout).
+  cross-node TP and 4-node DDP/HSDP fail (see Issues). `p4s_tp_2x4` now passes
+  with the GDR workaround (5,446 t/s/GPU); the p3 TP cells still need a 40 GB
+  rerun.
 - **Pending:** `p2_80g` — still no output directory; no 80 GB `p0` baseline.
 
 | Sweep | Rows | OK | OOM | ERROR | Wall (sum of runs) |
@@ -27,7 +28,7 @@ _Generated 2026-11-07 from `results/*/results.jsonl` (supersedes the 2026-11-06 
 | p4w_n2 | 3 | 3 | 0 | 0 | 0.04 h |
 | p4w_n4 | 3 | 3 | 0 | 0 | 0.05 h |
 | p4s_n1 | 9 | 9 | 0 | 0 | 0.17 h |
-| p4s_n2 | 4 | 3 | 0 | 1 | 0.14 h |
+| p4s_n2 | 6 | 6 | 0 | 0 | 0.10 h |
 | p4s_n4 | 3 | 3 | 0 | 0 | 0.05 h |
 | p5_s2048 | 8 | 7 | 1 | 0 | 0.13 h |
 | p5_s8192 | 8 | 7 | 1 | 0 | 0.24 h |
@@ -141,7 +142,7 @@ world grows at fixed global batch). All rows are 80 GB after the n1/n4 rerun.
 | 1x1 (1 GPU) | 18,892 (100%) | - | - | - |
 | 1x2 (1 node) | 17,322 (91.7%) | 16,719 (88.5%) | 14,322 (75.8%) | 12,982 (68.7%) |
 | 1x4 (1 node) | 17,459 (92.4%) | 17,831 (94.4%) | 11,802 (62.5%) | 10,176 (53.9%) |
-| 2x4 (2 nodes) | 14,153 (74.9%) | 14,653 (77.6%) | ERROR | 7,498 (39.7%) |
+| 2x4 (2 nodes) | 14,153 (74.9%) | 14,653 (77.6%) | 5,446 (28.8%) | 7,498 (39.7%) |
 | 4x4 (4 nodes) | 11,291 (59.8%) | 13,744 (72.8%) | - | 5,027 (26.6%) |
 
 - **FSDP scales best:** 94.4% intra-node at 4 GPUs and 72.8% at 16 GPUs across
@@ -149,9 +150,10 @@ world grows at fixed global batch). All rows are 80 GB after the n1/n4 rerun.
 - **DDP loses more than FSDP once it leaves one node** (92.4% -> 74.9% -> 59.8%)
   because its full-gradient all-reduce must cross Slingshot at every scale;
   FSDP's sharded collectives degrade more gently.
-- **TP collapses under strong scaling** (75.8% at 2, 62.5% at 4) and fails at
-  2x4 (300 s NCCL watchdog) — consistent with the p3 result that TP only works
-  intra-node.
+- **TP collapses under strong scaling** (75.8% at 2, 62.5% at 4, 28.8% at 2x4):
+  the 2x4 point only runs with `NCCL_NET_GDR_READ=0`, and the host-side read
+  path costs roughly half the throughput. Cross-node TP is not competitive on
+  this fabric.
 - **PP is bubble-bound**: 68.7% at pp=2, 53.9% at pp=4, 39.7% at pp=8, 26.6% at
   pp=16, i.e. at or near the `m=pp` bubble ceilings (66.7 / 57.1 / 46.7 /
   30.8%); the small gap to the ceiling is the exposed p2p.
@@ -197,11 +199,41 @@ f0.35 ~= 27.7 GB. `OOM` = the allocator cap was hit.
   `results/p5_s16384_40gb/`.
 
 
+## Collective workaround tests (2026-11-08, `results/collective_tests/`)
+
+Targeted reruns of the failing cross-node collectives with each workaround
+alone (`driver/test_collectives.py`, 360 s/run cap, 1 repeat):
+
+| config | GDR fully on | `NCCL_NET_GDR_READ=0` | `NCCL_NET_GDR_LEVEL=LOC` | `cudagraph=False` |
+|---|---|---|---|---|
+| `p3_tp_2x2_s2048` (tp=4, 2 nodes) | ERROR (`NO_TRANSLATION`, send) | **OK** 6,752 t/s/GPU (40 GB); flaky on 80 GB | not needed | ERROR |
+| `p3_tp_4x1_s2048` (tp=4, 4 nodes) | TIMEOUT | TIMEOUT (360 s) | **OK** 3,446 t/s/GPU, 9.1% MFU (80 GB probe) | — |
+| `p4s_tp_2x4` (tp=8, 2 nodes) | TIMEOUT | **OK** 5,234 probe / 5,446 refreshed t/s/GPU | not needed | ERROR |
+| `p3_ddp_4x1_s2048` (dp=4, 4 nodes) | TIMEOUT | ERROR (300 s watchdog) | not tested | TIMEOUT |
+
+- **Two different cross-node TP fixes are needed.** 2x2 TP works with
+  `NCCL_NET_GDR_READ=0` on 40 GB nodes, but that override was unreliable in an
+  80 GB allocation (3/3 s2048 refreshes hit the watchdog while s8192 passed
+  once). 4x1 TP ignores `GDR_READ=0` and instead needs
+  `NCCL_NET_GDR_LEVEL=LOC`, which turns off cross-node GDR entirely and costs
+  roughly half the throughput (3,446 vs 6,752 t/s/GPU; those two probes were on
+  different GPU generations, so the matched 40 GB numbers come from the rerun).
+- **`cudagraph=False` fixes nothing:** TP still aborts with the aws-ofi-nccl
+  `RC: 5 NO_TRANSLATION` (send or recv), so the defect is the GDR path, not
+  graph capture.
+- **DDP 4x1 is a separate failure:** neither workaround helps; it still hits the
+  300 s NCCL watchdog (`Operation timed out after 300514 ms`). TP and DDP do not
+  share a single root cause.
+- `p4s_tp_2x4` is refreshed in `results/p4s_n2/` as three 80 GB repeats
+  (5,446 / 5,436 / 5,454 t/s/GPU) with `NCCL_NET_GDR_READ=0`. The p3 refresh
+  attempt landed on 80 GB nodes by mistake and hit a 30 min walltime, so the
+  p3 TP cells still need a 40 GB rerun.
+
 ## Issues
 
 1. **Multi-node PP is fixed and now fully green.** `NCCL_NET_GDR_READ=0` (set
-   automatically in `driver/run_sweep.py` when `nodes>1 and pp>1`) makes every
-   multi-node PP cell pass: `smoke2n_pp`, `p3_pp_2x2` (s2048/s8192),
+   automatically in `driver/run_sweep.py` when `nodes>1 and (tp>1 or pp>1)`)
+   makes every multi-node PP cell pass: `smoke2n_pp`, `p3_pp_2x2` (s2048/s8192),
    `p3_pp_4x1` (s2048/s8192), and `p4w_pp_n2` (pp=8). The `step_env` of each row
    records `NCCL_NET_GDR_READ=0`.
 2. **New blocker: multi-node all-reduce strategies fail.**
@@ -215,10 +247,14 @@ f0.35 ~= 27.7 GB. `OOM` = the allocator cap was hit.
    - `p3_fsdp_4x1` passes, and `p3_ddp_2x2` / `p3_hsdp_2x2` pass, so the nodes
      and NICs are healthy; the failure is specific to all-reduce-heavy
      cross-node patterns.
-   - Every failing row has GDR fully on (`NCCL_NET_GDR_READ` unset) and CUDA
-     graphs on. Working hypothesis: the same aws-ofi-nccl GDR send defect, now
-     on all-reduce, and/or graph-captured cross-node collectives. The 4x1 job's
-     2.27 h is almost entirely 18 failed runs x 5-10 min.
+    - Every failing row has GDR fully on (`NCCL_NET_GDR_READ` unset) and CUDA
+      graphs on. **Resolved for TP (2026-11-08):** `NCCL_NET_GDR_READ=0` makes
+      `p3_tp_2x2` and `p4s_tp_2x4` pass, and `NCCL_NET_GDR_LEVEL=LOC` makes
+      `p3_tp_4x1` pass; `cudagraph=False` does not (see "Collective workaround
+      tests"). **DDP/HSDP 4x1 remains unexplained** — it still
+      watchdog-times-out with either workaround, so it is a different defect
+      from the TP GDR-send abort. The 4x1 job's 2.27 h is almost entirely
+      18 failed runs x 5-10 min.
 3. **`p2_pp` is 5 runs short of 3 repeats.** `s32768_b1_full`, `b2_selective`,
    `b2_full`, `b4_selective`, `b4_full` have only r0/r1 (the third repeat did
    not complete). The `m4/8/16` bubble runs have 2 repeats. Everything else
@@ -235,13 +271,20 @@ f0.35 ~= 27.7 GB. `OOM` = the allocator cap was hit.
 
 ## Next steps
 
-1. Targeted test of the failing collectives: `p3_tp_2x2`, `p3_ddp_4x1`, and
-   `p4s_tp_2x4` with `NCCL_NET_GDR_READ=0` and, separately, `cudagraph=False`.
-   If either fixes them, apply the override to all multi-node runs in
-   `driver/run_sweep.py` and re-run the failing p3 configs (2x2 tp; 4x1
-   ddp/hsdp/tp; both seq lengths; 24 rows at 3 repeats) plus `p4s_tp_2x4`.
-2. Aggregate the newly completed and re-run `p4w_n4`/`p4s`/`p5` rows with
+1. **Cross-node TP refresh — p4s done; p3 pending a 40 GB rerun.** The override
+   is in `driver/run_sweep.py` for every multi-node `tp>1` run (FSDP/HSDP left
+   on GDR). `p4s_tp_2x4` is refreshed: 5,446/5,436/5,454 t/s/GPU on 80 GB with
+   `NCCL_NET_GDR_READ=0` (3 repeats in `results/p4s_n2`).
+   `driver/rerun_failing.py` + `slurm/rerun_failing.sbatch` now pin
+   `-C gpu&hbm40g` for the p3 cells, check the GPU class before reusing a row,
+   and fall back to `gdrloc` if the chosen workaround fails. Submit the p3 job
+   with at least 1 h (the first attempt used a 30 min limit and hit it, and also
+   landed on 80 GB nodes); `--dry-run` prints the plan and resubmits resume.
+2. Investigate DDP/HSDP 4x1 separately (it survives `GDR_READ=0` and
+   `cudagraph=False`): try `NCCL_NET_GDR_LEVEL=LOC`, `NCCL_CROSS_NIC=0`, or a
+   non-GDR transport, and capture `NCCL_DEBUG_SUBSYS=NET` flight-recorder dumps.
+3. Aggregate the newly completed and re-run `p4w_n4`/`p4s`/`p5` rows with
    `analysis/aggregate.py` and regenerate the crossover plots.
-3. Re-run the 5 missing `p2_pp` s32768 repeats, or accept 2 repeats there.
-4. Decide on `p2_80g`: split it per strategy like p2, and add an 80 GB
+4. Re-run the 5 missing `p2_pp` s32768 repeats, or accept 2 repeats there.
+5. Decide on `p2_80g`: split it per strategy like p2, and add an 80 GB
    `phase0_baseline` if 80 GB scaling efficiency is needed.
