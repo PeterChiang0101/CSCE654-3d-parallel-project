@@ -45,14 +45,38 @@ sbatch -A m5421_g -N 1 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # NVLink
 sbatch -A m5421_g -N 4 --gpus-per-node=1 slurm/commbench.sbatch 1 1     # Slingshot only, 4 GPUs on 4 nodes
 sbatch -A m5421_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # mixed, 16 GPUs
 
-# 4. sweeps (use --repeats 3; repeats are outer-looped so they spread across time)
-sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase0_baseline results/p0
-sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase2_intra  results/p2 --repeats 3
-sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase3_topology results/p3 --repeats 3
-sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase4_weak   results/p4w
-sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase4_strong results/p4s
-sbatch -A m5421_g -N 1 slurm/sweep.sbatch phase5_memory results/p5
-sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_80g   # 80 GB comparison
+# 4. sweeps.  --repeats 3 for p2/p3 (repeats are outer-looped, so they spread across
+#    time).  Every job is capped at 6 h; if one hits the cap, resubmit the same command
+#    -- rows already done (_r0/_r1/_r2) are skipped and the sweep resumes.
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase0_baseline results/p0
+
+#    p2: one job per strategy (1 node x 4 GPUs; ~4-6 h each at 3 repeats).  Use a
+#    separate --out per concurrent job: write_result() does an unlocked
+#    read-modify-write of results.jsonl, so jobs sharing a dir can drop rows.
+for s in ddp fsdp tp pp; do
+  sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase2_intra \
+    "results/p2_${s}" --repeats 1 --only "p2_${s}_"
+done
+
+#    p3: one job per placement (~1-2 h each at 3 repeats); -N must match the topology.
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_1x4 --repeats 3 --only "1x4"
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_2x2 --repeats 3 --only "2x2"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_4x1 --repeats 3 --only "4x1"
+
+#    p4: split by node count so short 1-node configs don't hold/wait on 4 nodes.
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n1
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n2 --only "_n2"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n4 --only "_n4"
+
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n1 --only "1x"
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n2 --only "2x4"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n4 --only "4x4"
+
+#    p5: split by sequence length (all 1 node x 4 GPUs; ~0.5-1 h per job).
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s2048  --only "s2048"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s8192  --only "s8192"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s16384 --only "s16384"
+sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_80g   # 80 GB comparison (did not implement at the moment)
 sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase6_profile results/p6
 sbatch -A m5421_g -N 2 slurm/sweep.sbatch hybrid8 results/h8
 python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom   # inside an allocation
@@ -60,7 +84,7 @@ python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom   
 # 5. analysis (anywhere)
 python analysis/trace_overlap.py \
   results/p6/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
-  results/p2/p2_pp_m*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
+  results/p2_pp/p2_pp_m*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
   --csv figs/trace_overlap.csv
 python analysis/aggregate.py results/*/results.jsonl \
   --comm-dir results/comm --overlap-csv figs/trace_overlap.csv --out figs/
