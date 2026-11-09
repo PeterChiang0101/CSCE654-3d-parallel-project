@@ -127,7 +127,7 @@ df["tokens_per_step"] = gt.where(gt > 0, group_tokens)
 
 # Device capacity in GiB (recorded in mem_rank*.json, or inferred from device_name)
 tot_gib = num("total_memory_gib")
-inferred_gib = df["device_name"].astype(str).map(
+inferred_gib = df["device_name"].fillna("").astype(str).map(
     lambda s: 80.0 if "80GB" in s else (40.0 if "40GB" in s else np.nan)
 )
 df["device_gib"] = tot_gib.fillna(inferred_gib).fillna(40.0)
