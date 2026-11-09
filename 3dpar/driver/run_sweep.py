@@ -234,10 +234,17 @@ def run_one(spec: dict, out_root: Path, timeout: int, warmup: int, extra_env=Non
         # aws-ofi-nccl's GPU-Direct RDMA path hangs on cross-node TP
         # (all-reduce) and PP (send/recv) with GDR fully on: both abort or hit
         # the NCCL watchdog.  Forcing the read side through host memory
-        # (NCCL_NET_GDR_READ=0) makes both pass (see
-        # results/collective_tests).  Do NOT apply this to FSDP/HSDP yet: that
-        # would mix a different transport into their scaling numbers.
-        env.setdefault("NCCL_NET_GDR_READ", "0")
+        # (NCCL_NET_GDR_READ=0) fixes cross-node PP and TP when >=2 GPUs are
+        # resident per node (2x2, 2x4), but NOT the 1-GPU-per-node TP case
+        # (4x1): that one times out and needs GDR disabled outright
+        # (NCCL_NET_GDR_LEVEL=LOC).  See results/collective_tests.  Do NOT
+        # apply this to FSDP/HSDP yet: that would mix a different transport
+        # into their scaling numbers.
+        if tp > 1 and gpn == 1:
+            # env/perlmutter_env.sh exports LEVEL=PHB, so force, not setdefault.
+            env["NCCL_NET_GDR_LEVEL"] = "LOC"
+        else:
+            env.setdefault("NCCL_NET_GDR_READ", "0")
     schedule = spec.get("pp_schedule", "1F1B")
     loss_rank = ((world // pp) * (pp - 1)
                  if pp > 1 and schedule not in {"ZBVZeroBubble", "DualPipeV"} else 0)
