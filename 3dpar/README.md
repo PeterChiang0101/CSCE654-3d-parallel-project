@@ -77,8 +77,8 @@ sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory r
 sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s8192  --only "s8192"
 sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s16384 --only "s16384"
 sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_80g   # 80 GB comparison (did not implement at the moment)
-sbatch -A m5421_g -N 4 slurm/sweep.sbatch phase6_profile results/p6
-sbatch -A m5421_g -N 2 slurm/sweep.sbatch hybrid8 results/h8
+sbatch -A m5421_g -N 4 -C "gpu&hbm40g" slurm/sweep.sbatch phase6_profile results/p6
+sbatch -A m5421_g -N 2 -C "gpu&hbm40g" slurm/sweep.sbatch hybrid8 results/h8
 python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom   # inside an allocation
 
 # 5. analysis (anywhere)
@@ -90,6 +90,20 @@ python analysis/aggregate.py results/*/results.jsonl \
   --comm-dir results/comm --overlap-csv figs/trace_overlap.csv --out figs/
 ```
 Nsight Systems: run `phase6_profile` with `--nsys` (sets `NSYS=1`, passes `--cuda-graph-trace=node --export=sqlite` so kernels inside CUDA graphs are traced individually and exported to `nsys_rank*.sqlite`), then pass `results/p6/*/nsys_rank*.sqlite` (or `.nsys-rep`) directly to `analysis/trace_overlap.py`.
+
+### GPU / node requirements per sweep
+
+`slurm/sweep.sbatch` always requests `--gpus-per-node=4`, so the only sizing
+choice is `-N` (nodes). The multi-node grids need:
+
+| Sweep (command) | `-N` | GPUs per node | Why |
+|---|---|---|---|
+| `phase6_profile` (p6) | 4 | 4 | contains 1x4 (4 GPUs on one node), 2x2 (2/node) and 4x1 (1/node) placements, plus the `_nocg` 1x4 cells |
+| `hybrid8` (h8) | 2 | 4 | fixed 2 nodes x 4 GPUs = 8-GPU hybrid grid |
+
+Do not reduce `--gpus-per-node` for p6: the 1x4 and `_nocg` cells need all four
+GPUs on a node. Subsets still work with `--only` and fewer nodes (e.g.
+`--only "1x4"` needs `-N 1`; `--only "2x2"` needs `-N 2`).
 
 ### Step 3 result: communication microbenchmarks (`results/comm/`)
 Ran on real Perlmutter A100 nodes (`check_nccl_transport` confirmed Slingshot/OFI, not TCP, for the multi-node cases). Peak achieved bus bandwidth and alpha-beta fit per topology:
