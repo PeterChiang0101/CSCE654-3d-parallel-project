@@ -20,7 +20,7 @@ venv/
 # mem_rank*.json, step_env_rank0.json, profiler traces, result summaries.
 results/
 # analysis/aggregate.py default output, and the recipe's default dump_folder
-figs/
+# figs/
 outputs/
 # Slurm stdout/stderr (sbatch -o slurm-%x-%j.out, slurm-comm-%j.out)
 slurm-*.out
