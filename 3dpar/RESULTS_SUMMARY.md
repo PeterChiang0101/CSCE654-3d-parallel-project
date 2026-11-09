@@ -1,10 +1,11 @@
 # Results Summary
 
-_Generated 2026-11-09 from `results/*/results.jsonl` (supersedes the 2026-11-08 draft; adds the `p6` profiling/long-context sweep and the `h8` 2x4 hybrid grid, plus the 80 GB reruns and the cross-node TP workaround refresh)._
+_Generated 2026-11-09 from `results/*/results.jsonl` (supersedes the 2026-11-08 draft; adds the `p6` profiling/long-context sweep, the `h8` 2x4 hybrid grid, the 80 GB `p0_80g` baseline, plus the 80 GB reruns and the cross-node TP workaround refresh)._
 
 ## Status
 
-- **Complete:** `p0` (36/36), `smoke` (9/9), `p2_ddp`/`p2_fsdp`/`p2_tp` (36 cfg x 3
+- **Complete:** `p0` (36/36), `p0_80g` (36/36: 33 OK / 3 OOM), `smoke` (9/9),
+  `p2_ddp`/`p2_fsdp`/`p2_tp` (36 cfg x 3
   repeats), `p2_pp` (39 cfg: 36 per-seq + `m4/8/16`, all 3 repeats), `p3_1x4`
   (10 cfg x 3), `p4w_n1`/`p4w_n2`/`p4w_n4`, `p4s_n1`/`n2`/`n4`,
   `p5_s2048`/`s8192`/`s16384` (1 repeat each), the strategy-separated
@@ -16,12 +17,12 @@ _Generated 2026-11-09 from `results/*/results.jsonl` (supersedes the 2026-11-08 
   three DDP s8192 OOMs. `p6` is missing `p6_fsdp_4x1_s16384` (first job
   interrupted) and `p6_tp_2x2_s16384` hit the known 2x2 `gdr0` flake; `h8` is
   missing only `h8_dp2_tp4_pp1` (600 s watchdog).
-- **Pending:** no 80 GB `p0` baseline (the `p2_80g` sweeps themselves are done;
-  see the p2 section).
+- **Pending:** none.
 
 | Sweep | Rows | OK | OOM | ERROR | Wall (sum of runs) |
 |---|---|---|---|---|---|
 | p0 baseline | 36 | 26 | 10 | 0 | 2.89 h |
+| p0_80g (80 GB) | 36 | 33 | 3 | 0 | 4.18 h |
 | p2_ddp | 108 | 78 | 30 | 0 | 2.83 h |
 | p2_fsdp | 108 | 99 | 9 | 0 | 3.88 h |
 | p2_tp | 108 | 105 | 3 | 0 | 5.37 h |
@@ -47,13 +48,14 @@ _Generated 2026-11-09 from `results/*/results.jsonl` (supersedes the 2026-11-08 
 | smoke | 9 | 9 | 0 | 0 | 0.10 h |
 
 **Hardware is mixed, not uniform:** `p0`/`p2`/all `p3` placements/`p6`/`h8` and
-`smoke` are **A100-SXM4-40GB (39.49 GiB)**; the `p2_80g` sweep and the entire
-`p4w`, `p4s` and `p5` series are **A100-SXM4-80GB (79.25 GiB)** (the 2026-11-07 rerun of
-`p4w_n4`, `p4s_n1`/`n4` and `p5_s16384` removed the old intra-series confounds
-for those series; their old 40 GB runs are kept under `results/*_40gb/`).
+`smoke` are **A100-SXM4-40GB (39.49 GiB)**; the `p0_80g` and `p2_80g` sweeps and
+the entire `p4w`, `p4s` and `p5` series are **A100-SXM4-80GB (79.25 GiB)** (the 2026-11-07
+rerun of `p4w_n4`, `p4s_n1`/`n4` and `p5_s16384` removed the old intra-series
+confounds for those series; their old 40 GB runs are kept under
+`results/*_40gb/`).
 Cross-series comparisons between the 40 GB p0/p2/p3/p6/h8 block and the 80 GB
-p2_80g/p4/p5 block still compare node types; hardware is now uniform within
-each 80 GB series. Software fingerprint is unchanged:
+p0_80g/p2_80g/p4/p5 block still compare node types; hardware is now uniform
+within each 80 GB series. Software fingerprint is unchanged:
 `torch 2.16.0.dev20261028+cu132`, `cuda 13.2`, `nccl 2.32.3`,
 `torchtitan c1522ec2`; every multi-node row reports
 `nccl_net=['AWS Libfabric']` (`cxi` provider, 4 NICs) and
@@ -61,12 +63,26 @@ each 80 GB series. Software fingerprint is unchanged:
 
 ## p0 single-GPU baseline (tokens/s/GPU, MFU)
 
+**40 GB (`results/p0`, 26 OK / 10 OOM):**
+
 - Best: s2048 b4 selective = **21,835 t/s, 57.5%**; s4096 b2 selective = 20,658,
   59.8%; s8192 b1 selective = 18,746, 63.9%.
 - Selective remat OOMs at s16384/s32768; only **full** remat survives:
   13.5-14.2k (s16384) and ~10.0-10.2k (s32768).
 - OOM is genuine 40 GB exhaustion (e.g. s32768 b4 selective peaks at
   38 GiB of 39.49 GiB).
+
+**80 GB (`results/p0_80g`, 33 OK / 3 OOM; A100-SXM4-80GB):**
+
+- Every cell that fits is faster than its 40 GB counterpart, and **selective
+  remat now survives to s32768 b1** (13,203 t/s, 85.9% MFU — the highest MFU in
+  either baseline).
+- Best: s4096 b4 selective = **24,475 t/s, 70.8%**; s8192 b4 selective = 22,727,
+  77.5%; s2048 b4 selective = 23,963, 63.1%; s16384 b2 selective = 18,347,
+  81.5%.
+- Only three cells OOM (`s16384_b4_sel`, `s32768_b2/b4_sel`), each at
+  ~77.6 GiB of 79.25 GiB; full remat still fits them (15,015 / 10,632 / 10,746
+  t/s). The 80 GB sweep is the same-hardware reference for `p2_80g` scaling.
 
 ## p2 intra-node scaling (4 GPUs, 40 GB)
 
@@ -93,10 +109,15 @@ so the bubble alone caps it at `m/(m+pp-1) = 57.1%`.
   baseline. Larger m pays off as predicted but does not fully close the bubble.
 - Repeats are extremely stable: median CV **0.06%**, max 0.38%. Three repeats is
   conservative; one would nearly cut p2 wall time by 3x.
-- **80 GB counterpart:** `p2_80g` is now split per strategy (`results/p2_80g` =
-  ddp, plus `p2_80g_fsdp`/`p2_80g_tp`/`p2_80g_pp`; 1 repeat each). Only the
-  expected high-memory cells OOM: ddp 3 (`s16384_b4_sel`, `s32768_b2/b4_sel`),
-  fsdp 1, pp 1, tp 0 (all `s32768_b4_sel`).
+- **80 GB counterpart (normalized against the new `p0_80g` baseline):**
+  `p2_80g` is split per strategy (`results/p2_80g` = ddp, plus
+  `p2_80g_fsdp`/`p2_80g_tp`/`p2_80g_pp`; 1 repeat each). Scaling efficiency has
+  the same shape as 40 GB and is slightly higher at long seq: ddp 88.6 / 92.1 /
+  94.8 / 96.7 / 97.7 / 97.7%, fsdp 91.1 / 93.7 / 95.2 / 96.1 / 97.7 / 98.1%,
+  tp 55.6 / 60.9 / 66.7 / 72.6 / 77.6 / 83.6%, pp 54.1 / 54.0 / 53.8 / 54.0 /
+  55.7 / 56.5% (s1024 -> s32768). Only the expected high-memory cells OOM:
+  ddp 3 (`s16384_b4_sel`, `s32768_b2/b4_sel`), fsdp 1, pp 1, tp 0 (all
+  `s32768_b4_sel`).
 
 ## p3 topology (same world size = 4, mbs = 2, median of 3 repeats)
 
@@ -351,15 +372,17 @@ alone (`driver/test_collectives.py`, 360 s/run cap, 1 repeat):
      watchdog, `GDR 1` ring), confirming it is independent of the profiling
      window.
 3. **Hardware still varies across series, though not within the p4/p5 sweeps.**
-   `p0`/`p2`/all `p3`/`p6`/`h8`/`smoke` ran on 40 GB while `p2_80g` and the whole
+   `p0`/`p2`/all `p3`/`p6`/`h8`/`smoke` ran on 40 GB while `p0_80g`, `p2_80g` and the whole
    `p4w`, `p4s` and `p5` series now run on 80 GB (the 2026-11-07 rerun of
    `p4w_n4`, `p4s_n1`/`n4` and `p5_s16384` fixed the old intra-series confounds;
    the old results are kept in `results/*_40gb/`). Do not compare absolute
    throughput across the 40 GB p0/p2/p3/p6/h8 block and the 80 GB
-   p2_80g/p4/p5 block.
-4. **No 80 GB `p0` baseline.** `p2_80g` now provides the strategy sweep, but
-   `p4w`'s single-GPU row (s4096) is the only 80 GB 1-GPU reference, so there is
-   no 80 GB phase-0 point to normalize against.
+   p0_80g/p2_80g/p4/p5 block.
+4. ~~**No 80 GB `p0` baseline.**~~ **Resolved (2026-11-09):**
+   `results/p0_80g` provides the full 36-config 80 GB single-GPU baseline
+   (33 OK / 3 OOM, all A100-SXM4-80GB), so `p2_80g` can now be normalized
+   against same-hardware scaling efficiency. `p4w`'s single-GPU row (s4096) is
+   no longer the only 80 GB 1-GPU reference.
 5. **p6/h8 residual gaps (small, all explained):** `p6_fsdp_4x1_s16384` has no
    row (the first p6 job was interrupted mid-run; only the `KeyboardInterrupt`
    log exists); `p6_tp_2x2_s16384` hit the documented 2x2 `gdr0` flake
@@ -385,9 +408,11 @@ alone (`driver/test_collectives.py`, 360 s/run cap, 1 repeat):
 4. ~~Re-run the 5 missing `p2_pp` s32768 repeats~~ **Done:** all 39 `p2_pp`
    configs (including `m4/8/16`) now have 3 repeats.
 5. **`p2_80g` is split per strategy and complete** (`results/p2_80g` = ddp,
-   plus `p2_80g_fsdp`/`p2_80g_tp`/`p2_80g_pp`; 1 repeat each). The only
+   plus `p2_80g_fsdp`/`p2_80g_tp`/`p2_80g_pp`; 1 repeat each). ~~The only
    remaining gap is an 80 GB `p0` baseline if 80 GB scaling efficiency is
-   needed.
+   needed.~~ **Done:** `results/p0_80g` (36 configs, 33 OK / 3 OOM) is now the
+   same-hardware 80 GB baseline, so 80 GB scaling efficiency is computed against
+   it (see the p2 section).
 6. **Finish the p6/h8 cells, then the trace analysis:** re-run
    `p6_tp_2x2_s16384` with `gdrloc`, run the missing `p6_fsdp_4x1_s16384`
    (`--only "fsdp_4x1_s16384"`), and repeat `h8_dp2_tp4_pp1`; then fix
