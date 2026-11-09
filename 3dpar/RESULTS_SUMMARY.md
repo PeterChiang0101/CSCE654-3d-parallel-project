@@ -60,6 +60,56 @@ within each 80 GB series. Software fingerprint is unchanged:
 `nccl_net=['AWS Libfabric']` (`cxi` provider, 4 NICs) and
 `nccl_socket_seen=false`.
 
+## Project phases at a glance
+
+All sweeps use TorchTitan's LLaMA-3.2-1B recipe (1.24 B params, untied lm_head,
+bf16 compute with fp32 master weights, chunked loss) and hold the global tokens
+per step fixed within each comparison. 40 GB = A100-SXM4-40GB, 80 GB =
+A100-SXM4-80GB; never compare absolute throughput across the two blocks.
+
+| Phase | Question | Setup | Rows (OK/OOM/ERR) | Headline |
+|---|---|---|---|---|
+| `smoke` | Is the fabric really Slingshot/OFI? | 2 nodes | 9/0/0 | `AWS Libfabric` and `nccl_socket_seen=false` on every multi-node row |
+| `comm` | What does the fabric cost by topology? | N1_g4, N4_g1, N4_g4 | 3 topologies | all-reduce busbw 218 / 18.5 / 70.3 GB/s; alpha ~49-60 us (p2p ~76-88 us) |
+| `p0` | Single-GPU ceiling | 1 GPU, s1024-32768, mbs/remat grid | 40 GB 26/10/0; 80 GB 33/3/0 | best 21,835 (40 GB) / 24,475 (80 GB) t/s; 80 GB extends selective remat to s32768 |
+| `p2` | Intra-node 4-GPU scaling | 1 node x 4, ddp/fsdp/tp/pp | 40 GB 390/51/0; 80 GB 142/5/0 | FSDP 94-98% retention, DDP 89-96%, TP 59-84%, PP 54-57% (bubble) |
+| `p3` | Placement at fixed world = 4 | 1x4 / 2x2 / 4x1, 40 GB | 72/6/12 | PP placement-insensitive; FSDP 54%/31% at short seq; HSDP best inter-node all-reduce; cross-node TP needs a GDR workaround and is not viable |
+| `p4w` | Weak scaling | 4/8/16 GPUs, 80 GB | 10/0/0 | FSDP 100.8/90.4/88.1%; DDP 92.9/82.8/80.7%; PP 55.7/42.1/29.6% |
+| `p4s` | Strong scaling (fixed 65,536 tok/step) | 1-16 GPUs, 80 GB | 18/0/0 | FSDP 94.4% at 4 and 72.8% at 16 GPUs, best from 4 GPUs up; TP 28.8% at 2x4 |
+| `p5` | Allocator-cap sensitivity | 4 GPUs, f = 0.5/0.35, 80 GB | 20/4/0 | sharded FSDP/TP are cap-insensitive; DDP is the cap-sensitive one |
+| `p6` | Profiling + long context + CUDA graphs | world-4 placements, s2048/s16384, 40 GB | 24/2/2 | matches p3 s2048 within 1%; 4x1 FSDP 30% -> 77% at s16384; CUDA graphs throughput-neutral |
+| `h8` | Hybrid DP x TP x PP | 2 nodes x 4, s4096, 40 GB | 7/0/0 | HSDP r2/s4 18,863 t/s best; FSDP s8 17,976; TP x PP grids 33-57% slower |
+
+### Cross-phase conclusions
+
+1. **FSDP is the safest default.** It is the fastest intra-node strategy at
+   every sequence length (DDP is 2-6% behind), scales best weak (88% at
+   16 GPUs) and strong (73% at 16 GPUs), and is the only strategy above 60% at
+   16 GPUs on a fixed batch (`p4s`).
+2. **DDP's penalty is the node boundary.** It retains 96-97% intra-node but
+   81-83% at 2 nodes and 60% at 16 GPUs, because its full-gradient all-reduce
+   crosses Slingshot at every step; at 4x1 it does not just slow down, it
+   watchdog-hangs (open defect, see Issues).
+3. **TP is fabric-bound, not compute-bound.** Intra-node it is 59-84% (worst at
+   short seq, best at long seq), but only 23-29% of 1x4 across nodes; it needs
+   the GDR workaround to run at all and should stay inside a node.
+4. **PP is bubble-bound.** Throughput tracks `m/(m+p-1)` and placement barely
+   matters (98-100% at 2x2/4x1) because cross-node p2p is largely overlapped.
+   Larger `m` helps (61 -> 73 -> 81% at m = 4/8/16) but cannot close the bubble.
+5. **HSDP is the best cross-node all-reduce.** It keeps 85% (s2048) / 97%
+   (s8192) at p3 2x2 and wins the h8 grid at 18,863 t/s (r2/s4); cross-node
+   replication is cheaper than cross-node sharding here.
+6. **Long context moves the crossover.** Fixed collective costs amortize, so
+   cross-node FSDP recovers from 30% to 77% of 1x4 (4x1) and 53% to 95% (2x2)
+   between s2048 and s16384. Short sequences are where topology hurts most.
+7. **Hardware block matters.** 80 GB is ~10% faster at the best cells and moves
+   the OOM frontier (selective remat survives to s32768); normalize 40 GB runs
+   against `p0` and 80 GB runs against `p0_80g`, never across blocks.
+8. **The measurements are stable.** p2 repeats have median CV 0.06% (max
+   0.38%); p6's profiled runs reproduce p3 s2048 within ~1%, and CUDA graphs
+   are throughput-neutral (+/-0.6%), so the p6 traces are usable for overlap
+   analysis once the window alignment is fixed.
+
 ## p0 single-GPU baseline (tokens/s/GPU, MFU)
 
 **40 GB (`results/p0`, 26 OK / 10 OOM):**
