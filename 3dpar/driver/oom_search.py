@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Binary-search the largest seq_len (multiple of `step`) that trains without OOM, per strategy.
 
-  python driver/oom_search.py --strategy fsdp --nodes 1 --gpn 4 --mbs 1 --lo 4096 --hi 131072 --out results/oom
+  python driver/oom_search.py --strategy fsdp --nodes 1 --gpn 4 --mbs 1 --lo 4096 --hi 131072 --out results/oom_40gb
 
 Peak memory depends on the microbatch (and PP schedule), not gradient accumulation,
 so `global_tokens=-1` (one microbatch group per step) and `steps=4` keep long-context

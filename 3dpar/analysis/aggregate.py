@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Aggregate results.jsonl -> tables, crossover plots, decision matrix, PP bubble, alpha-beta predictions.
 
-  python analysis/aggregate.py results/p2/results.jsonl [more.jsonl ...] --out figs/
+  python analysis/aggregate.py results/p2_ddp_40gb/results.jsonl [more.jsonl ...] --out figs/
 Outputs:
   - summary.csv
   - decision_matrix.csv / .txt (best strategy per equal-work cell, with mbs, efficiency, OOM headroom)

@@ -4,8 +4,8 @@
 Inside a Slurm allocation (SLURM_JOB_ID set): each run is `srun -N nodes --ntasks-per-node gpn
 slurm/launch_titan.sh`. Otherwise (laptop/dev box): torchrun on local GPUs (single node only).
 
-  python driver/run_sweep.py --sweep smoke --out results/smoke
-  python driver/run_sweep.py --sweep phase3_topology --out results/p3 --dry-run
+  python driver/run_sweep.py --sweep smoke --out results/smoke_40gb
+  python driver/run_sweep.py --sweep phase3_topology --out results/p3_1x4_40gb --dry-run
 
 Re-running skips configs whose last result is terminal (OK / OOM / TIMEOUT) *and* was produced
 by the current software stack (torch / CUDA / NCCL / TorchTitan commit); --force redoes

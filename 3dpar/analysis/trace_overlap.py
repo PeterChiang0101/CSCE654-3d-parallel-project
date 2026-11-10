@@ -2,9 +2,9 @@
 """Compute compute-vs-communication overlap from PyTorch-profiler Chrome traces AND Nsight Systems traces.
 
   # PyTorch profiler Chrome traces:
-  python analysis/trace_overlap.py results/p6/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz
+  python analysis/trace_overlap.py results/p6_40gb/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz
   # Nsight Systems SQLite or .nsys-rep files:
-  python analysis/trace_overlap.py results/p6/*/nsys_rank*.sqlite results/p6/*/nsys_rank*.nsys-rep
+  python analysis/trace_overlap.py results/p6_40gb/*/nsys_rank*.sqlite results/p6_40gb/*/nsys_rank*.nsys-rep
 
 Per GPU (rank) over the captured window:
   compute_busy  = union of non-NCCL GPU kernels

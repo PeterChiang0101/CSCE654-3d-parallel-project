@@ -10,7 +10,7 @@ Two phases, intended to run in one 4-node Slurm allocation:
            results/collective_tests/results.jsonl (same schema as the sweeps).
   refresh  Re-run every selected TP cell (N repeats) with the workaround chosen
            by the probe, writing into the canonical result dirs
-           (results/p3_2x2, results/p3_4x1, results/p4s_n2) so
+           (results/p3_2x2_40gb, results/p3_4x1_40gb, results/p4s_n2_80gb) so
            analysis/aggregate.py picks up the refreshed rows.
 
 Probe rows and refreshed rows are fingerprinted with the software stack, and a
@@ -54,15 +54,15 @@ CANDIDATES = [
 
 # cell -> sweep definition, canonical output dir, probe family, repeats, GPU class
 CELLS = {
-    "p3_tp_2x2_s2048": {"sweep": "phase3_topology", "out": "results/p3_2x2",
+    "p3_tp_2x2_s2048": {"sweep": "phase3_topology", "out": "results/p3_2x2_40gb",
                         "family": "p3_tp_2x2_s2048", "repeats": 3, "hw": "40GB"},
-    "p3_tp_2x2_s8192": {"sweep": "phase3_topology", "out": "results/p3_2x2",
+    "p3_tp_2x2_s8192": {"sweep": "phase3_topology", "out": "results/p3_2x2_40gb",
                         "family": "p3_tp_2x2_s2048", "repeats": 3, "hw": "40GB"},
-    "p3_tp_4x1_s2048": {"sweep": "phase3_topology", "out": "results/p3_4x1",
+    "p3_tp_4x1_s2048": {"sweep": "phase3_topology", "out": "results/p3_4x1_40gb",
                         "family": "p3_tp_4x1_s2048", "repeats": 3, "hw": "40GB"},
-    "p3_tp_4x1_s8192": {"sweep": "phase3_topology", "out": "results/p3_4x1",
+    "p3_tp_4x1_s8192": {"sweep": "phase3_topology", "out": "results/p3_4x1_40gb",
                         "family": "p3_tp_4x1_s2048", "repeats": 3, "hw": "40GB"},
-    "p4s_tp_2x4": {"sweep": "phase4_strong", "out": "results/p4s_n2",
+    "p4s_tp_2x4": {"sweep": "phase4_strong", "out": "results/p4s_n2_80gb",
                    "family": "p4s_tp_2x4", "repeats": 3, "hw": "80GB"},
 }
 

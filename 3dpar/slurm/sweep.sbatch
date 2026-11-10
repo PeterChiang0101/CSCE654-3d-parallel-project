@@ -1,16 +1,16 @@
 #!/bin/bash
 # Usage: sbatch -A <proj>_g -N <nodes> slurm/sweep.sbatch <sweep> <outdir> [extra run_sweep.py args]
-# Example: sbatch -A m1234_g -N 1 slurm/sweep.sbatch phase2_intra results/p2 --repeats 3
+# Example: sbatch -A m1234_g -N 1 slurm/sweep.sbatch phase2_intra results/p2_ddp_40gb --repeats 3
 # 40GB nodes (default). For the 80GB nodes add:  -C "gpu&hbm80g"
 # Queue/time: use `-q debug` (short) while developing, `-q regular` for sweeps.
 # Long sweeps: the driver skips completed names, so requeue restarts where it stopped.
 # Prefer splitting by strategy:
 #   for s in ddp fsdp tp pp; do
-#     sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase2_intra results/p2 --only "p2_${s}_" --repeats 3
+#     sbatch -A <proj>_g -N 1 slurm/sweep.sbatch phase2_intra results/p2_ddp_40gb --only "p2_${s}_" --repeats 3
 #   done
 #SBATCH -C gpu
 #SBATCH -q regular
-#SBATCH -t 24:00:00
+#SBATCH -t 06:00:00
 #SBATCH --gpus-per-node=4
 #SBATCH --exclusive
 #SBATCH --requeue
@@ -51,4 +51,6 @@ nvidia-smi > "$OUT/env/nvidia_smi.txt" 2>&1 || true
 ( cd "$TORCHTITAN_ROOT" && git rev-parse HEAD ) > "$OUT/env/torchtitan_commit.txt" 2>&1 || true
 cp "$REPO_ROOT/slurm/sweep.sbatch" "$OUT/env/" 2>/dev/null || true
 
+export NCCL_DEBUG=INFO
+export NCCL_DEBUG_SUBSYS=INIT,NET,ENV
 python driver/run_sweep.py --sweep "$SWEEP" --out "$OUT" "$@"

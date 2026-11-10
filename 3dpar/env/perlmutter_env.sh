@@ -50,8 +50,8 @@ export FI_CXI_RDZV_PROTO="${FI_CXI_RDZV_PROTO:-alt_read}"
 # Verify the transport on a *2-node* smoke run (intra-node 1x4 runs use NVLink/SHM
 # and never initialize NET, so a 1-node log cannot verify Slingshot):
 #   salloc -N 2 -C gpu -q interactive -t 00:30:00 --gpus-per-node=4 -A <acct>_g
-#   NCCL_DEBUG=INFO python driver/run_sweep.py --sweep smoke --only smoke2n --out results/smoke
-#   check_nccl_transport results/smoke/smoke2n_ddp/rank0.log
+#   NCCL_DEBUG=INFO python driver/run_sweep.py --sweep smoke --only smoke2n --out results/smoke_40gb
+#   check_nccl_transport results/smoke_40gb/smoke2n_ddp/rank0.log
 check_nccl_transport() {
   if grep -q "NET/Socket" "$1"; then
     echo "[FAIL] $1 used NET/Socket (TCP), not Slingshot/OFI" >&2; return 1

@@ -36,8 +36,8 @@ python driver/validate.py --sweep phase2_intra
 #    Run from the repo root: the batch scripts find env/ via $SLURM_SUBMIT_DIR.
 #    Note: 1-node runs only use NVLink/SHM and never initialize NCCL NET, so a 2-node
 #    smoke run is required to verify that Slingshot/OFI (not TCP NET/Socket) is used.
-sbatch -A m5421_g -N 2 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke
-#    -> confirm check_nccl_transport results/smoke/smoke2n_ddp/rank0.log passes,
+sbatch -A m5421_g -N 2 -q debug -t 00:30:00 slurm/sweep.sbatch smoke results/smoke_40gb
+#    -> confirm check_nccl_transport results/smoke_40gb/smoke2n_ddp/rank0.log passes,
 #       and MFU is plausible (single GPU ~35-50%)
 
 # 3. communication microbenchmarks (do these before the sweeps; they calibrate alpha-beta predictions)
@@ -48,48 +48,48 @@ sbatch -A m5421_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # mixed,
 # 4. sweeps.  --repeats 3 for p2/p3 (repeats are outer-looped, so they spread across
 #    time).  Every job is capped at 6 h; if one hits the cap, resubmit the same command
 #    -- rows already done (_r0/_r1/_r2) are skipped and the sweep resumes.
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase0_baseline results/p0
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase0_baseline results/p0_40gb
 
 #    p2: one job per strategy (1 node x 4 GPUs; ~4-6 h each at 3 repeats).  Use a
 #    separate --out per concurrent job: write_result() does an unlocked
 #    read-modify-write of results.jsonl, so jobs sharing a dir can drop rows.
 for s in ddp fsdp tp pp; do
   sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase2_intra \
-    "results/p2_${s}" --repeats 1 --only "p2_${s}_"
+    "results/p2_${s}_40gb" --repeats 1 --only "p2_${s}_"
 done
 
 #    p3: one job per placement (~1-2 h each at 3 repeats); -N must match the topology.
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_1x4 --repeats 3 --only "1x4"
-sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_2x2 --repeats 3 --only "2x2"
-sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_4x1 --repeats 3 --only "4x1"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_1x4_40gb --repeats 3 --only "1x4"
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_2x2_40gb --repeats 3 --only "2x2"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_4x1_40gb --repeats 3 --only "4x1"
 
 #    p4: split by node count so short 1-node configs don't hold/wait on 4 nodes.
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n1
-sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n2 --only "_n2"
-sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n4 --only "_n4"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n1_80gb
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n2_80gb --only "_n2"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n4_80gb --only "_n4"
 
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n1 --only "1x"
-sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n2 --only "2x4"
-sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n4 --only "4x4"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n1_80gb --only "1x"
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n2_80gb --only "2x4"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n4_80gb --only "4x4"
 
 #    p5: split by sequence length (all 1 node x 4 GPUs; ~0.5-1 h per job).
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s2048  --only "s2048"
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s8192  --only "s8192"
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s16384 --only "s16384"
-sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_80g   # 80 GB comparison (did not implement at the moment)
-sbatch -A m5421_g -N 4 -C "gpu&hbm40g" slurm/sweep.sbatch phase6_profile results/p6
-sbatch -A m5421_g -N 2 -C "gpu&hbm40g" slurm/sweep.sbatch hybrid8 results/h8
-python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom   # inside an allocation
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s2048_80gb  --only "s2048"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s8192_80gb  --only "s8192"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s16384_80gb --only "s16384"
+sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_ddp_80gb   # 80 GB comparison (did not implement at the moment)
+sbatch -A m5421_g -N 4 -C "gpu&hbm40g" slurm/sweep.sbatch phase6_profile results/p6_40gb
+sbatch -A m5421_g -N 2 -C "gpu&hbm40g" slurm/sweep.sbatch hybrid8 results/h8_40gb
+python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom_40gb   # inside an allocation
 
 # 5. analysis (anywhere)
 python analysis/trace_overlap.py \
-  results/p6/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
-  results/p2_pp/p2_pp_m*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
+  results/p6_40gb/*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
+  results/p2_pp_40gb/p2_pp_m*/titan_out/profiling/traces/iteration_*/rank*_trace.json.gz \
   --csv figs/trace_overlap.csv
 python analysis/aggregate.py results/*/results.jsonl \
   --comm-dir results/comm --overlap-csv figs/trace_overlap.csv --out figs/
 ```
-Nsight Systems: run `phase6_profile` with `--nsys` (sets `NSYS=1`, passes `--cuda-graph-trace=node --export=sqlite` so kernels inside CUDA graphs are traced individually and exported to `nsys_rank*.sqlite`), then pass `results/p6/*/nsys_rank*.sqlite` (or `.nsys-rep`) directly to `analysis/trace_overlap.py`.
+Nsight Systems: run `phase6_profile` with `--nsys` (sets `NSYS=1`, passes `--cuda-graph-trace=node --export=sqlite` so kernels inside CUDA graphs are traced individually and exported to `nsys_rank*.sqlite`), then pass `results/p6_40gb/*/nsys_rank*.sqlite` (or `.nsys-rep`) directly to `analysis/trace_overlap.py`.
 
 ### GPU / node requirements per sweep
 

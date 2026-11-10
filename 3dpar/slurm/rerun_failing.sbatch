@@ -14,8 +14,8 @@
 # Phase 1 probes the TP workarounds (GDR read off, GDR level LOC) on the short
 # failing configs and records them under results/collective_tests.  Phase 2
 # re-runs the affected TP cells (3 repeats) with the first workaround that
-# passed.  This script defaults to the 40 GB p3 cells (results/p3_2x2,
-# results/p3_4x1).  Run the all-80 GB p4s_tp_2x4 cell in a separate allocation
+# passed.  This script defaults to the 40 GB p3 cells (results/p3_2x2_40gb,
+# results/p3_4x1_40gb).  Run the all-80 GB p4s_tp_2x4 cell in a separate allocation
 # so the p4s series stays all-80 GB.  FSDP/HSDP are out of scope.
 #
 # Usage (from the repo root):
