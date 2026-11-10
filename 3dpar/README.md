@@ -48,6 +48,8 @@ sbatch -A m5421_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4     # mixed,
 # 4. sweeps.  --repeats 3 for p2/p3 (repeats are outer-looped, so they spread across
 #    time).  Every job is capped at 6 h; if one hits the cap, resubmit the same command
 #    -- rows already done (_r0/_r1/_r2) are skipped and the sweep resumes.
+#    Hardware is chosen by the dir suffix plus the constraint: _40gb -> -C "gpu&hbm40g",
+#    _80gb -> -C "gpu&hbm80g".  40 GB now covers every phase; p0/p2/p4/p5 also have 80 GB.
 sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase0_baseline results/p0_40gb
 
 #    p2: one job per strategy (1 node x 4 GPUs; ~4-6 h each at 3 repeats).  Use a
@@ -64,19 +66,19 @@ sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology
 sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase3_topology results/p3_4x1_40gb --repeats 3 --only "4x1"
 
 #    p4: split by node count so short 1-node configs don't hold/wait on 4 nodes.
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n1_80gb
-sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n2_80gb --only "_n2"
-sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_weak   results/p4w_n4_80gb --only "_n4"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase4_weak   results/p4w_n1_80gb
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase4_weak   results/p4w_n2_80gb --only "_n2"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase4_weak   results/p4w_n4_80gb --only "_n4"
 
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n1_80gb --only "1x"
-sbatch -A m5421_g -N 2 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n2_80gb --only "2x4"
-sbatch -A m5421_g -N 4 -q regular -t 06:00:00 slurm/sweep.sbatch phase4_strong results/p4s_n4_80gb --only "4x4"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase4_strong results/p4s_n1_80gb --only "1x"
+sbatch -A m5421_g -N 2 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase4_strong results/p4s_n2_80gb --only "2x4"
+sbatch -A m5421_g -N 4 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase4_strong results/p4s_n4_80gb --only "4x4"
 
 #    p5: split by sequence length (all 1 node x 4 GPUs; ~0.5-1 h per job).
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s2048_80gb  --only "s2048"
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s8192_80gb  --only "s8192"
-sbatch -A m5421_g -N 1 -q regular -t 06:00:00 slurm/sweep.sbatch phase5_memory results/p5_s16384_80gb --only "s16384"
-sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_ddp_80gb   # 80 GB comparison (did not implement at the moment)
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase5_memory results/p5_s2048_80gb  --only "s2048"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase5_memory results/p5_s8192_80gb  --only "s8192"
+sbatch -A m5421_g -N 1 -q regular -t 06:00:00 -C "gpu&hbm80g" slurm/sweep.sbatch phase5_memory results/p5_s16384_80gb --only "s16384"
+sbatch -A m5421_g -N 1 -C "gpu&hbm80g" slurm/sweep.sbatch phase2_intra results/p2_ddp_80gb   # 80 GB counterpart of p2 (same configs, hardware-pinned)
 sbatch -A m5421_g -N 4 -C "gpu&hbm40g" slurm/sweep.sbatch phase6_profile results/p6_40gb
 sbatch -A m5421_g -N 2 -C "gpu&hbm40g" slurm/sweep.sbatch hybrid8 results/h8_40gb
 python driver/oom_search.py --strategy fsdp --gpn 4 --mbs 1 --out results/oom_40gb   # inside an allocation

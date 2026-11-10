@@ -1,6 +1,6 @@
 # Results Summary
 
-_Generated 2026-11-09 from `results/*/results.jsonl` (supersedes the 2026-11-08 draft; adds the `p6` profiling/long-context sweep, the `h8` 2x4 hybrid grid, the 80 GB `p0_80gb` baseline, the p6/h8 gap-fill reruns, plus the 80 GB reruns and the cross-node TP workaround refresh)._
+_Generated 2026-11-10 from `results/*/results.jsonl` (supersedes the 2026-11-08 draft; adds the `p6` profiling/long-context sweep, the `h8` 2x4 hybrid grid, the 80 GB `p0_80gb` baseline, the p6/h8 gap-fill reruns, the 40 GB `p4w`/`p4s`/`p5` parity runs plus the `p2_pp_40gb` rerun, and the cross-node TP workaround refresh)._
 
 _Directory note: every result directory carries a hardware suffix — `_40gb` (A100-SXM4-40GB) or `_80gb` (A100-SXM4-80GB); `results/comm` (microbenchmarks) and `results/collective_tests` (mixed-hardware diagnostics) are intentionally untagged. Phase-group names (`p2`, `p3`, `p4`, `p5`) remain shorthand for the family of suffixed dirs._
 
@@ -9,9 +9,9 @@ _Directory note: every result directory carries a hardware suffix — `_40gb` (A
 - **Complete:** `p0_40gb` (36/36), `p0_80gb` (36/36: 33 OK / 3 OOM), `smoke_40gb` (9/9),
   `p2_ddp_40gb`/`p2_fsdp_40gb`/`p2_tp_40gb` (36 cfg x 3
   repeats), `p2_pp_40gb` (39 cfg: 36 per-seq + `m4/8/16`, all 3 repeats), `p3_1x4_40gb`
-  (10 cfg x 3), `p4w_n1_80gb`/`p4w_n2_80gb`/`p4w_n4_80gb`,
-  `p4s_n1_80gb`/`p4s_n2_80gb`/`p4s_n4_80gb`,
-  `p5_s2048_80gb`/`p5_s8192_80gb`/`p5_s16384_80gb` (1 repeat each), the
+  (10 cfg x 3), `p4w_n{1,2,4}_{40gb,80gb}`,
+  `p4s_n{1,2,4}_{40gb,80gb}`,
+  `p5_s{2048,8192,16384}_{40gb,80gb}` (1 repeat each), the
   strategy-separated `p2_*_80gb` runs (1 repeat each: ddp/fsdp/tp/pp), `p6_40gb`
   (28/28; the only failures are the known `ddp_4x1` pair, and the two `ddp`
   s16384 cells OOM on 40 GB) and `h8_40gb` (7/7).
@@ -28,7 +28,7 @@ _Directory note: every result directory carries a hardware suffix — `_40gb` (A
 | p2_ddp_40gb | 108 | 78 | 30 | 0 | 2.83 h |
 | p2_fsdp_40gb | 108 | 99 | 9 | 0 | 3.88 h |
 | p2_tp_40gb | 108 | 105 | 3 | 0 | 5.37 h |
-| p2_pp_40gb | 117 | 108 | 9 | 0 | 6.82 h |
+| p2_pp_40gb | 117 | 108 | 9 | 0 | 6.86 h |
 | p2_ddp_80gb | 36 | 33 | 3 | 0 | 1.30 h |
 | p2_fsdp_80gb | 36 | 35 | 1 | 0 | 1.42 h |
 | p2_tp_80gb | 36 | 36 | 0 | 0 | 1.90 h |
@@ -39,25 +39,32 @@ _Directory note: every result directory carries a hardware suffix — `_40gb` (A
 | p4w_n1_80gb | 4 | 4 | 0 | 0 | 0.04 h |
 | p4w_n2_80gb | 3 | 3 | 0 | 0 | 0.04 h |
 | p4w_n4_80gb | 3 | 3 | 0 | 0 | 0.05 h |
+| p4w_n1_40gb | 4 | 4 | 0 | 0 | 0.05 h |
+| p4w_n2_40gb | 3 | 3 | 0 | 0 | 0.04 h |
+| p4w_n4_40gb | 3 | 3 | 0 | 0 | 0.05 h |
 | p4s_n1_80gb | 9 | 9 | 0 | 0 | 0.17 h |
 | p4s_n2_80gb | 6 | 6 | 0 | 0 | 0.10 h |
 | p4s_n4_80gb | 3 | 3 | 0 | 0 | 0.05 h |
+| p4s_n1_40gb | 9 | 9 | 0 | 0 | 0.17 h |
+| p4s_n2_40gb | 4 | 4 | 0 | 0 | 0.07 h |
+| p4s_n4_40gb | 3 | 3 | 0 | 0 | 0.04 h |
 | p5_s2048_80gb | 8 | 7 | 1 | 0 | 0.13 h |
 | p5_s8192_80gb | 8 | 7 | 1 | 0 | 0.24 h |
 | p5_s16384_80gb | 8 | 6 | 2 | 0 | 0.42 h |
+| p5_s2048_40gb | 8 | 5 | 3 | 0 | 0.12 h |
+| p5_s8192_40gb | 8 | 4 | 4 | 0 | 0.18 h |
+| p5_s16384_40gb | 8 | 2 | 6 | 0 | 0.18 h |
 | p6_40gb | 28 | 24 | 2 | 2 | 1.85 h |
 | h8_40gb (2x4 hybrid) | 7 | 7 | 0 | 0 | 0.13 h |
 | smoke_40gb | 9 | 9 | 0 | 0 | 0.10 h |
 
-**Hardware is mixed, not uniform:** `p0`/`p2`/all `p3` placements/`p6`/`h8` and
-`smoke` are **A100-SXM4-40GB (39.49 GiB)**; the `p0_80gb` and `p2_*_80gb` sweeps and
-the entire `p4w`, `p4s` and `p5` series are **A100-SXM4-80GB (79.25 GiB)** (the 2026-11-07
-rerun of `p4w_n4_80gb`, `p4s_n1_80gb`/`p4s_n4_80gb` and `p5_s16384_80gb` removed the old intra-series
-confounds for those series; their old 40 GB runs are kept under
-`results/*_40gb/`).
-Cross-series comparisons between the 40 GB p0/p2/p3/p6/h8 block and the 80 GB
-p0_80gb/p2_*_80gb/p4/p5 block still compare node types; hardware is now uniform
-within each 80 GB series. Software fingerprint is unchanged:
+**Hardware:** the 40 GB block (**A100-SXM4-40GB, 39.49 GiB**) is now complete
+for every phase — `p0`, `p2`, `p3`, `p4w`, `p4s`, `p5`, `p6`, `h8` and `smoke` —
+so all phases are directly comparable on 40 GB. The 80 GB block
+(**A100-SXM4-80GB, 79.25 GiB**) covers `p0`, `p2` and `p4w`/`p4s`/`p5`; there
+are no 80 GB `p3`/`p6`/`h8` runs. Absolute throughput is ~8-10% higher on 80 GB,
+so compare within a hardware block or normalize each block against its own
+single-GPU baseline (`p0_40gb` vs `p0_80gb`). Software fingerprint is unchanged:
 `torch 2.16.0.dev20261028+cu132`, `cuda 13.2`, `nccl 2.32.3`,
 `torchtitan c1522ec2`; every multi-node row reports
 `nccl_net=['AWS Libfabric']` (`cxi` provider, 4 NICs) and
@@ -170,9 +177,8 @@ so the bubble alone caps it at `m/(m+pp-1) = 57.1%`.
   55.7 / 56.5% (s1024 -> s32768). Only the expected high-memory cells OOM:
   ddp 3 (`s16384_b4_sel`, `s32768_b2/b4_sel`), fsdp 1, pp 1, tp 0 (all
   `s32768_b4_sel`).
-- **Minor hardware caveat:** three rows in `p2_pp_40gb` (`p2_pp_s32768_b2_full_r2`,
-  `p2_pp_s32768_b4_selective_r2`, `p2_pp_s32768_b4_full_r2`) landed on 80 GB
-  nodes; the other 114 rows are 40 GB.
+- **Hardware is uniform:** all 117 rows in `p2_pp_40gb` are now 40 GB (the three
+  s32768 `_r2` rows that had landed on 80 GB nodes were rerun, job 61099193).
 
 ## p3 topology (same world size = 4, mbs = 2, median of 3 repeats)
 
@@ -205,10 +211,13 @@ Per-GPU tokens/s. `OOM` = all repeats OOM; `ERROR` = all repeats failed.
 - OOM behaves consistently: DDP at s8192 OOMs at both 1x4 and 2x2 (no
   sharding); FSDP/HSDP/TP/PP fit.
 
-## p4w weak scaling (80 GB, s4096, mbs=2, 1 repeat)
+## p4w weak scaling (s4096, mbs=2, 1 repeat)
 
-Per-GPU tokens/s; percentages are retention vs the 1-GPU `p4w_single_n0`
-(21,115 t/s). Per-GPU work is held constant, so 100% = perfect weak scaling.
+Per-GPU tokens/s; percentages are retention vs the same-hardware 1-GPU
+`p4w_single_n0` (40 GB: 19,352; 80 GB: 21,115). Per-GPU work is held constant,
+so 100% = perfect weak scaling.
+
+**80 GB** (`p4w_n{1,2,4}_80gb`):
 
 | strategy | 1 GPU | 4 GPU (n1, 1 node) | 8 GPU (n2, 2 nodes) | 16 GPU (n4, 4 nodes) |
 |---|---|---|---|---|
@@ -216,24 +225,34 @@ Per-GPU tokens/s; percentages are retention vs the 1-GPU `p4w_single_n0`
 | fsdp | - | 21,283 (100.8%) | 19,091 (90.4%) | 18,612 (88.1%) |
 | pp | - | 11,770 (55.7%) | 8,892 (42.1%) | 6,252 (29.6%) |
 
-- FSDP n1 is essentially at parity (100.8%, within ~1% run-to-run noise); treat
-  it as "no loss".
-- PP n1 is near the pp=4 bubble ceiling (57.1%); n2 uses pp=8 (bubble 46.7%), so
-  the drop to 42.1% is bubble plus exposed cross-node p2p. At n4 (pp=16, bubble
-  30.8%) the 29.6% result is essentially all bubble.
-- The 80 GB rerun of `p4w_n4_80gb` removed the old hardware confound: the n4 column is
-  now the same node type as n1/n2 and the weak-scaling step is pure. All three
-  strategies gained relative to the 40 GB run (ddp 74.4% -> 80.7%, fsdp
-  82.0% -> 88.1%, pp 27.7% -> 29.6%); the old run is preserved in
-  `results/p4w_n4_40gb/`.
-- This series is a separate 80 GB dataset and should not be mixed with the
-  40 GB p0/p2/p3 comparisons.
+**40 GB** (`p4w_n{1,2,4}_40gb`):
 
-## p4s strong scaling (fixed global batch = 65,536 tokens/step, s4096, mbs=1, 80 GB)
+| strategy | 1 GPU | 4 GPU (n1, 1 node) | 8 GPU (n2, 2 nodes) | 16 GPU (n4, 4 nodes) |
+|---|---|---|---|---|
+| ddp | 19,352 | 18,009 (93.1%) | 16,120 (83.3%) | 15,702 (81.1%) |
+| fsdp | - | 19,732 (102.0%) | 17,889 (92.4%) | 17,312 (89.5%) |
+| pp | - | 11,026 (57.0%) | 8,302 (42.9%) | 5,859 (30.3%) |
 
-Per-GPU tokens/s; percentages are retention vs the 1-GPU `p4s_ddp_1x1`
-(18,892 t/s), i.e. strong-scaling efficiency (100% = no per-GPU slowdown as
-world grows at fixed global batch). All rows are 80 GB after the n1/n4 rerun.
+- **Weak-scaling retention is hardware-insensitive:** the 40 GB and 80 GB
+  percentages agree within ~1 point at every scale (n4: ddp 81.1 vs 80.7%,
+  fsdp 89.5 vs 88.1%, pp 30.3 vs 29.6%); only absolute t/s are ~8% lower on
+  40 GB.
+- FSDP n1 is essentially at parity on both node types (102.0% / 100.8%, within
+  run-to-run noise); treat it as "no loss".
+- PP n1 is near the pp=4 bubble ceiling (57.1%); n2 uses pp=8 (bubble 46.7%),
+  so the drop to ~42% is bubble plus exposed cross-node p2p. At n4 (pp=16,
+  bubble 30.8%) the ~30% result is essentially all bubble.
+- The earlier `p4w_n4_40gb` accounting quoted 74.4/82.0/27.7% because it used
+  the 80 GB single-GPU denominator; normalized against the same-hardware
+  `p4w_single_n0_40gb` it is 81.1/89.5/30.3%.
+
+## p4s strong scaling (fixed global batch = 65,536 tokens/step, s4096, mbs=1)
+
+Per-GPU tokens/s; percentages are retention vs the same-hardware 1-GPU
+`p4s_ddp_1x1` (40 GB: 17,257; 80 GB: 18,892), i.e. strong-scaling efficiency
+(100% = no per-GPU slowdown as world grows at fixed global batch).
+
+**80 GB** (`p4s_n{1,2,4}_80gb`):
 
 | world / placement | ddp | fsdp | tp | pp |
 |---|---|---|---|---|
@@ -246,23 +265,40 @@ world grows at fixed global batch). All rows are 80 GB after the n1/n4 rerun.
 - **FSDP scales best:** 94.4% intra-node at 4 GPUs and 72.8% at 16 GPUs across
   4 nodes — the only strategy that stays useful at 16 GPUs on this fixed batch.
 - **DDP loses more than FSDP once it leaves one node** (92.4% -> 74.9% -> 59.8%)
-  because its full-gradient all-reduce must cross Slingshot at every scale;
-  FSDP's sharded collectives degrade more gently.
+   because its full-gradient all-reduce must cross Slingshot at every scale;
+   FSDP's sharded collectives degrade more gently.
 - **TP collapses under strong scaling** (75.8% at 2, 62.5% at 4, 28.8% at 2x4):
-  the 2x4 point only runs with `NCCL_NET_GDR_READ=0`, and the host-side read
-  path costs roughly half the throughput. Cross-node TP is not competitive on
-  this fabric.
+   the 2x4 point only runs with `NCCL_NET_GDR_READ=0`, and the host-side read
+   path costs roughly half the throughput. Cross-node TP is not competitive on
+   this fabric.
 - **PP is bubble-bound**: 68.7% at pp=2, 53.9% at pp=4, 39.7% at pp=8, 26.6% at
-  pp=16, i.e. at or near the `m=pp` bubble ceilings (66.7 / 57.1 / 46.7 /
-  30.8%); the small gap to the ceiling is the exposed p2p.
-- The whole series is now 80 GB after the n1/n4 rerun, so the 2-node row is no
-  longer hardware-confounded (old 40 GB n1/n4 runs are in
-  `results/p4s_n1_40gb/` and `results/p4s_n4_40gb/`).
+   pp=16, i.e. at or near the `m=pp` bubble ceilings (66.7 / 57.1 / 46.7 /
+   30.8%); the small gap to the ceiling is the exposed p2p.
 
-## p5 memory-fraction ablation (4 GPUs, s2048/s8192/s16384 on 80 GB)
+**40 GB** (`p4s_n{1,2,4}_40gb`):
 
-`mem_fraction` caps the caching allocator only. On 80 GB, f0.5 ~= 40 GB and
-f0.35 ~= 27.7 GB. `OOM` = the allocator cap was hit.
+| world / placement | ddp | fsdp | tp | pp |
+|---|---|---|---|---|
+| 1x1 (1 GPU) | 17,257 (100%) | - | - | - |
+| 1x2 (1 node) | 15,938 (92.4%) | 15,586 (90.3%) | 13,433 (77.8%) | 11,957 (69.3%) |
+| 1x4 (1 node) | 15,969 (92.5%) | 16,477 (95.5%) | 11,270 (65.3%) | 9,403 (54.5%) |
+| 2x4 (2 nodes) | 12,962 (75.1%) | 13,483 (78.1%) | 5,239 (30.4%) | 6,841 (39.6%) |
+| 4x4 (4 nodes) | 11,107 (64.4%) | 13,365 (77.4%) | - | 4,584 (26.6%) |
+
+- **Same ordering as 80 GB:** FSDP is the only strategy above ~72% at 16 GPUs;
+  DDP degrades across nodes (92.5% -> 75.1% -> 64.4%); TP collapses at 2x4
+  (30.4%); PP tracks the `m=pp` bubble ceilings.
+- Retention is within a few points of the 80 GB series at every placement, while
+  absolute t/s are ~8-9% lower on 40 GB. The n1/n4 40 GB runs were rerun so this
+  is a uniform same-hardware series.
+
+## p5 memory-fraction ablation (4 GPUs, s2048/s8192/s16384 on 40 GB and 80 GB)
+
+`mem_fraction` caps the caching allocator only. On 40 GB, f0.5 ~= 20 GB and
+f0.35 ~= 13.8 GB; on 80 GB, f0.5 ~= 40 GB and f0.35 ~= 27.7 GB. `OOM` = the
+allocator cap was hit.
+
+**80 GB** (`p5_s{2048,8192,16384}_80gb`):
 
 | seq (hardware) | strategy | f=0.50 t/s/GPU | f=0.35 t/s/GPU |
 |---|---|---|---|
@@ -289,13 +325,37 @@ f0.35 ~= 27.7 GB. `OOM` = the allocator cap was hit.
   37.5 GiB at f0.5 and 27.5 GiB at f0.35, i.e. the cap (not the device) is the
   limit; it needs >39.6 GiB.
 - **At s16384 on 80 GB, FSDP/TP/PP all fit and are flat** (FSDP/TP peaks ~5.6
-  GiB, PP ~7.6 GiB); the earlier 40 GB run OOMed FSDP/PP only because its f0.5
-  cap was ~20 GB. PP fits at both caps at every sequence length.
-- **Caveat:** `p5_s16384_80gb` was re-run on 80 GB so all three sequence blocks now
-  share the same hardware and the same absolute budget (f0.5 ~= 40 GB, f0.35
-  ~= 27.7 GB). The earlier 40 GB s16384 run is kept in
-  `results/p5_s16384_40gb/`.
+  GiB, PP ~7.6 GiB); on 40 GB at the same sequence length only TP fits (the f0.5
+  cap is ~20 GB, so DDP/FSDP/PP all OOM). PP fits at both caps at every sequence
+  length on 80 GB.
 
+**40 GB** (`p5_s{2048,8192,16384}_40gb`):
+
+| seq (hardware) | strategy | f=0.50 t/s/GPU | f=0.35 t/s/GPU |
+|---|---|---|---|
+| 2048 (40 GB) | ddp | OOM | OOM |
+| 2048 (40 GB) | fsdp | 12,695 | 12,691 |
+| 2048 (40 GB) | tp | 8,067 | 8,071 |
+| 2048 (40 GB) | pp | 7,354 | OOM |
+| 8192 (40 GB) | ddp | OOM | OOM |
+| 8192 (40 GB) | fsdp | 18,052 | OOM |
+| 8192 (40 GB) | tp | 13,398 | 13,398 |
+| 8192 (40 GB) | pp | 10,104 | OOM |
+| 16384 (40 GB) | ddp | OOM | OOM |
+| 16384 (40 GB) | fsdp | OOM | OOM |
+| 16384 (40 GB) | tp | 12,973 | 12,961 |
+| 16384 (40 GB) | pp | OOM | OOM |
+
+- **The lower absolute cap moves the OOM frontier:** on 40 GB, DDP never fits;
+  FSDP fits at s2048 (both caps) and s8192 (f0.5 only); PP fits only at f0.5 for
+  s2048/s8192; at s16384 only TP fits. This is consistent with the 80 GB result
+  that only the replication path grows strongly with sequence length.
+- **Where they fit, throughput is ~4-7% below the 80 GB block** (s2048 FSDP
+  12,695 vs 13,710; s8192 TP 13,398 vs 13,922), while the cap-insensitivity of
+  FSDP/TP is reproduced on both node types.
+
+**Both blocks are now complete** (`p5_s{2048,8192,16384}_{40gb,80gb}`), so the
+memory-cap ablation can be compared within either hardware type.
 
 ## p6 profiling: topology + long context (40 GB, mbs=2, 1 repeat)
 
@@ -430,13 +490,14 @@ alone (`driver/test_collectives.py`, 360 s/run cap, 1 repeat):
      wall time. `p6_ddp_4x1_s2048`/`s16384` reproduce it exactly (same 300 s
      watchdog, `GDR 1` ring), confirming it is independent of the profiling
      window.
-3. **Hardware still varies across series, though not within the p4/p5 sweeps.**
-   The 40 GB block (`p0_40gb`, `p2_*_40gb`, `p3_*_40gb`, `p6_40gb`, `h8_40gb`,
-   `smoke_40gb`) ran on 40 GB while `p0_80gb`, `p2_*_80gb` and the whole `p4w`,
-   `p4s` and `p5` series now run on 80 GB (the 2026-11-07 rerun of
-   `p4w_n4_80gb`, `p4s_n1_80gb`/`p4s_n4_80gb` and `p5_s16384_80gb` fixed the old
-   intra-series confounds; the old results are kept in `results/*_40gb/`). Do
-   not compare absolute throughput across the 40 GB and 80 GB blocks.
+3. **Hardware parity for the 40 GB comparison is now complete.** The 40 GB
+   block covers every phase (`p0_40gb`, `p2_*_40gb`, `p3_*_40gb`,
+   `p4w_n{1,2,4}_40gb`, `p4s_n{1,2,4}_40gb`,
+   `p5_s{2048,8192,16384}_40gb`, `p6_40gb`, `h8_40gb`, `smoke_40gb`), so all
+   phases can be compared on the same node type. The 80 GB block covers
+   `p0_80gb`, `p2_*_80gb` and `p4w`/`p4s`/`p5` (no 80 GB p3/p6/h8). Do not
+   compare absolute throughput across the two blocks (~8-10% higher on 80 GB);
+   each block now has its own single-GPU baseline.
 4. ~~**No 80 GB `p0` baseline.**~~ **Resolved (2026-11-09):**
    `results/p0_80gb` provides the full 36-config 80 GB single-GPU baseline
    (33 OK / 3 OOM, all A100-SXM4-80GB), so `p2_*_80gb` can now be normalized
@@ -461,8 +522,9 @@ alone (`driver/test_collectives.py`, 360 s/run cap, 1 repeat):
 2. Investigate DDP/HSDP 4x1 separately (it survives `GDR_READ=0` and
    `cudagraph=False`): try `NCCL_NET_GDR_LEVEL=LOC`, `NCCL_CROSS_NIC=0`, or a
    non-GDR transport, and capture `NCCL_DEBUG_SUBSYS=NET` flight-recorder dumps.
-3. Aggregate the newly completed rows (`p2_pp_40gb` repeats, `p2_*_80gb`, the p3
-   TP refresh, `p4w_n4_80gb`/`p4s`/`p5`, `p6_40gb`, and `h8_40gb`) with
+3. Aggregate the newly completed rows (`p2_pp_40gb` repeats, the 40 GB
+   `p4w`/`p4s`/`p5` runs, `p2_*_80gb`, the p3 TP refresh, the 80 GB
+   `p4w_n4`/`p4s`/`p5` runs, `p6_40gb`, and `h8_40gb`) with
    `analysis/aggregate.py` and regenerate the crossover plots.
 4. ~~Re-run the 5 missing `p2_pp` s32768 repeats~~ **Done:** all 39 `p2_pp_40gb`
    configs (including `m4/8/16`) now have 3 repeats.
@@ -475,3 +537,7 @@ alone (`driver/test_collectives.py`, 360 s/run cap, 1 repeat):
 6. **Trace analysis remains:** the p6/h8 cells are now complete (24/28 p6
    configs have profiler traces); fix `analysis/trace_overlap.py`'s
    window/step alignment before quoting exposed-comm/idle numbers.
+7. **40 GB parity is complete (2026-11-10).** The new `p4w_n1_40gb`/`p4w_n2_40gb`,
+   `p4s_n2_40gb`, `p5_s2048_40gb`/`p5_s8192_40gb` runs plus the three rerun
+   `p2_pp_40gb` s32768 rows make every phase comparable on 40 GB; use
+   `p0_40gb` as the normalizer.
