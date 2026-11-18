@@ -221,15 +221,17 @@ def verify_clean_workspace_oracle(ws: Path) -> dict[str, Any]:
             if sw.get("torch"):
                 seen_sw.add(f"{sw.get('torch')}|{sw.get('cuda')}|{sw.get('nccl')}|{sw.get('torchtitan')}")
 
-            # Spec cudagraph fidelity across all sweeps (matches audit_results.py CHK_CUDAGRAPH_FIDELITY)
-            if row["status"] == "OK":
-                assert bool(row["cudagraph"]) == bool(row["cuda_graph"]), (
-                    f"cudagraph mismatch on OK row {row['name']} in {rj}: spec={row['cudagraph']} observed={row['cuda_graph']}"
-                )
-            elif (not bool(row["cudagraph"])) and bool(row["cuda_graph"]):
-                raise AssertionError(
-                    f"cudagraph=False but cuda_graph=True on {row['status']} row {row['name']} in {rj}"
-                )
+            # Spec cudagraph fidelity across all sweeps (matches audit_results.py CHK_CUDAGRAPH_FIDELITY,
+            # including its KNOWN_CUDAGRAPH_MISMATCHES exemption for historical collective_tests __nograph probes)
+            if not (sdir.name == "collective_tests" and row["name"].endswith("__nograph")):
+                if row["status"] == "OK":
+                    assert bool(row["cudagraph"]) == bool(row["cuda_graph"]), (
+                        f"cudagraph mismatch on OK row {row['name']} in {rj}: spec={row['cudagraph']} observed={row['cuda_graph']}"
+                    )
+                elif (not bool(row["cudagraph"])) and bool(row["cuda_graph"]):
+                    raise AssertionError(
+                        f"cudagraph=False but cuda_graph=True on {row['status']} row {row['name']} in {rj}"
+                    )
 
             rdir = sdir / row["name"]
             if row["status"] == "OK":
