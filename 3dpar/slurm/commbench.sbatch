@@ -4,8 +4,8 @@
 #   sbatch -A m1234_g -N 4 --gpus-per-node=1 slurm/commbench.sbatch 1 1      # Slingshot only
 #   sbatch -A m1234_g -N 4 --gpus-per-node=4 slurm/commbench.sbatch 4 4      # 16 GPUs mixed
 # The command-line --gpus-per-node overrides the #SBATCH default below.
-#SBATCH -C gpu
-#SBATCH -q regular
+#SBATCH -C "gpu&hbm40g"
+#SBATCH -q debug
 #SBATCH -t 00:30:00
 #SBATCH --exclusive
 #SBATCH --gpus-per-node=4

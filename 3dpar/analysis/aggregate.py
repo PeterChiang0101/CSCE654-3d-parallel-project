@@ -34,12 +34,16 @@ out = Path(a.out); out.mkdir(exist_ok=True, parents=True)
 def read_rows(path):
     """Parse results.jsonl, skipping a partially written final line."""
     rows = []
+    src_path = str(Path(path).resolve())
     for line in Path(path).read_text().splitlines():
         line = line.strip()
         if not line:
             continue
         try:
-            rows.append(json.loads(line))
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                obj["_source_file"] = src_path
+                rows.append(obj)
         except json.JSONDecodeError:
             continue
     return rows
@@ -66,7 +70,7 @@ df = pd.DataFrame(rows)
 if "name" in df.columns:
     # Later runs of the same named config (e.g. after retrying an ERROR/TIMEOUT)
     # supersede earlier attempts; keep all repeats if 'repeat' is present.
-    dedup_cols = ["name", "repeat"] if "repeat" in df.columns else ["name"]
+    dedup_cols = ["_source_file", "name", "repeat"] if "repeat" in df.columns else ["_source_file", "name"]
     df = df.drop_duplicates(subset=dedup_cols, keep="last").reset_index(drop=True)
 
 df["sw_key"] = [extract_sw_key(r) for r in df.to_dict(orient="records")]
@@ -302,14 +306,14 @@ if len(t3):
     p.to_csv(out / "topology.csv")
 
 # ---- PP bubble validation table (Gap #2): m in {4, 8, 16} vs (p-1)/(m+p-1) -
-pp_rows = g[(g["strategy"] == "pp") & (g["pp"] > 1) & (g["status"] == "OK")].copy()
+pp_rows = g[g["strategy"].isin(["pp", "pp_nocg"]) & (g["pp"] > 1) & (g["status"] == "OK")].copy()
 if len(pp_rows):
     p_deg = pp_rows["pp"].astype(float)
     m_val = pp_rows["pp_microbatches"].astype(float)
     pp_rows["theoretical_bubble_frac"] = ((p_deg - 1.0) / (m_val + p_deg - 1.0)).round(4)
     pp_rows["theoretical_util_frac"] = (m_val / (m_val + p_deg - 1.0)).round(4)
-    # Estimate throughput-implied utilization relative to largest-m run in the same (topo, seq_len, mbs, remat) group
-    grp_cols = [c for c in ["topo", "device_name", "seq_len", "mbs", "remat"] if c in pp_rows.columns]
+    # Estimate throughput-implied utilization relative to largest-m run in the same (strategy, topo, seq_len, mbs, remat) group
+    grp_cols = [c for c in ["strategy", "topo", "device_name", "seq_len", "mbs", "remat"] if c in pp_rows.columns]
     implied_util = []
     for _, sub in pp_rows.groupby(grp_cols, dropna=False):
         idx_max_m = sub["pp_microbatches"].idxmax()
@@ -325,13 +329,20 @@ if len(pp_rows):
     if a.overlap_csv and Path(a.overlap_csv).exists():
         ov = pd.read_csv(a.overlap_csv)
         if {"pp_microbatches", "idle_frac"} <= set(ov.columns):
-            ov_pp = ov[ov.get("pp", 1) > 1].groupby("pp_microbatches")["idle_frac"].mean().rename("trace_idle_frac")
-            pp_rows = pp_rows.merge(ov_pp, on="pp_microbatches", how="left")
-    pp_cols = [c for c in ["topo", "device_name", "seq_len", "mbs", "remat", "pp", "pp_microbatches",
+            ov_sub = ov[ov.get("pp", 1) > 1]
+            ov_keys = ["pp", "pp_microbatches"] if "pp" in ov_sub.columns else ["pp_microbatches"]
+            agg_dict = {"trace_idle_frac": ("idle_frac", "mean")}
+            if "non_compute_frac" in ov_sub.columns:
+                agg_dict["trace_non_compute_frac"] = ("non_compute_frac", "mean")
+            ov_pp = ov_sub.groupby(ov_keys).agg(**agg_dict).reset_index()
+            pp_rows = pp_rows.merge(ov_pp, on=ov_keys, how="left")
+    pp_cols = [c for c in ["strategy", "topo", "device_name", "seq_len", "mbs", "remat", "pp", "pp_microbatches",
                            "global_tps", "mfu", "theoretical_bubble_frac", "measured_bubble_from_tps",
-                           "trace_idle_frac", "theoretical_util_frac", "measured_util_from_tps"]
+                           "trace_idle_frac", "trace_non_compute_frac",
+                           "theoretical_util_frac", "measured_util_from_tps"]
                if c in pp_rows.columns]
-    pp_rows.sort_values(pp_cols[:7])[pp_cols].to_csv(out / "pp_bubble.csv", index=False)
+    sort_cols = [c for c in ["topo", "device_name", "strategy", "seq_len", "mbs", "remat", "pp", "pp_microbatches"] if c in pp_cols]
+    pp_rows.sort_values(sort_cols)[pp_cols].to_csv(out / "pp_bubble.csv", index=False)
 
 
 # ---- Analytical alpha-beta communication & crossover model (Gap #3) --------

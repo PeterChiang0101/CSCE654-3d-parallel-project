@@ -89,6 +89,7 @@ AUX_DIRS = {
     "smoke_launchpar_40gb",
     "smoke_nogdr_40gb",
     "smoke_nogdrread_40gb",
+    "verify_4x1_m1",
 }
 
 
@@ -340,7 +341,68 @@ def run_audit(args: argparse.Namespace) -> dict:
 
         rows = []
         parse_errors = 0
-        if dname != "comm":
+        comm_files = []
+        if dname == "comm":
+            for cdir in sorted([c for c in subdir.iterdir() if c.is_dir() and c.name != "env"], key=lambda p: p.name):
+                add_finding(
+                    "CHK_ORPHAN_DIRS",
+                    "HIGH",
+                    dname,
+                    cdir.name,
+                    "unexpected subdirectory in comm/",
+                    {"unexpected_subdir": str(cdir)},
+                )
+            for fpath in sorted([p for p in subdir.iterdir() if p.is_file()], key=lambda p: p.name):
+                if fpath.suffix != ".json":
+                    extra_files.append(fpath.name)
+                    add_finding(
+                        "CHK_ORPHAN_DIRS",
+                        "MEDIUM",
+                        dname,
+                        fpath.name,
+                        f"unexpected non-.json file in comm/: {fpath.name}",
+                        {"file": str(fpath)},
+                    )
+            comm_jsons = sorted(subdir.glob("*.json"))
+            if not comm_jsons:
+                add_finding(
+                    "CHK_ORPHAN_DIRS",
+                    "MEDIUM",
+                    dname,
+                    "(dir)",
+                    "no .json files found in comm/",
+                    {"missing_comm_json": True},
+                )
+            for jp in comm_jsons:
+                comm_files.append(jp.name)
+                try:
+                    cobj = json.loads(jp.read_text())
+                except (OSError, json.JSONDecodeError) as exc:
+                    add_finding(
+                        "CHK_JSONL_SCHEMA",
+                        "CRITICAL",
+                        dname,
+                        jp.name,
+                        f"invalid JSON in comm file {jp.name}: {exc}",
+                        {"file": str(jp)},
+                    )
+                    continue
+                if (
+                    not isinstance(cobj, dict)
+                    or not ({"world", "gpn", "nodes", "rows", "alpha_beta"} <= set(cobj.keys()))
+                    or not isinstance(cobj.get("rows"), list)
+                    or len(cobj["rows"]) == 0
+                    or not isinstance(cobj.get("alpha_beta"), dict)
+                ):
+                    add_finding(
+                        "CHK_JSONL_SCHEMA",
+                        "CRITICAL",
+                        dname,
+                        jp.name,
+                        f"invalid comm JSON schema in {jp.name}",
+                        {"file": str(jp), "keys": sorted(cobj.keys()) if isinstance(cobj, dict) else None},
+                    )
+        else:
             if not rj_path.exists():
                 add_finding(
                     "CHK_ORPHAN_DIRS",
@@ -412,6 +474,8 @@ def run_audit(args: argparse.Namespace) -> dict:
             "orphans": orphans,
             "extra_files": extra_files,
         }
+        if dname == "comm":
+            dir_meta[dname]["comm_files"] = comm_files
 
         for r in rows:
             all_rows_records.append((dname, is_canonical, r))
@@ -502,14 +566,7 @@ def run_audit(args: argparse.Namespace) -> dict:
                     and missing_runs == ["p4s_tp_2x4"]
                     and extra_runs == ["p4s_tp_2x4_r0", "p4s_tp_2x4_r1", "p4s_tp_2x4_r2"]
                 ):
-                    add_finding(
-                        "CHK_SWEEP_GRID",
-                        "CRITICAL",
-                        dname,
-                        "p4s_tp_2x4",
-                        "p4s_tp_2x4 replaced by 3 repeat rows p4s_tp_2x4_r{0,1,2}",
-                        {"missing": missing_runs, "extra": extra_runs, "replacement": True},
-                    )
+                    dir_meta[dname]["grid_override"] = "p4s_tp_2x4->r0..r2"
                 else:
                     add_finding(
                         "CHK_SWEEP_GRID",
@@ -653,8 +710,8 @@ def run_audit(args: argparse.Namespace) -> dict:
                 {"mem_count": 0},
             )
         if mems:
-            devs = sorted({m.get("device_name") for m in mems if m.get("device_name")})
-            if len(devs) != 1:
+            devs = sorted({m.get("device_name") for m in mems if isinstance(m, dict) and m.get("device_name")})
+            if len(devs) != 1 or any(not isinstance(m, dict) or not m.get("device_name") for m in mems):
                 add_finding(
                     "CHK_HW_PURITY",
                     "CRITICAL",

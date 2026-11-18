@@ -4,8 +4,7 @@ Compares DDP / FSDP2 / TP / PP (and a hybrid DP×TP×PP grid) on NERSC Perlmutte
 throughput, MFU, peak memory, OOM boundaries, intra- vs inter-node sensitivity, and exposed-communication time.
 
 **Written against TorchTitan `main` @ c1522ec (27 Oct 2026), which uses *Python recipes*, not TOML.**
-Nothing here has been run on GPUs yet; first run `driver/validate.py`, then the smoke sweep.
-`FIXES_NEW.md` documents the review that produced the current code.
+See `RESULTS_SUMMARY.md` for benchmark results across all phases (`p0`, `p2`, `p3`, `p4w`, `p4s`, `p5`, `p6`, `h8`) and `AUDIT_SUMMARY.md` for the reproducible data-integrity, transport, and profiler-trace audit.
 
 ## Layout
 | Path | Purpose |
@@ -16,10 +15,14 @@ Nothing here has been run on GPUs yet; first run `driver/validate.py`, then the 
 | `driver/run_sweep.py` | Runs each config in a fresh subprocess; classifies OK/OOM/ERROR/TIMEOUT; parses metrics -> `results.jsonl` |
 | `driver/oom_search.py` | Binary search for max sequence length per strategy |
 | `driver/validate.py` | Dry-validates configs with TorchTitan's fake-comm mode (no NCCL; init only, `--steps 0`) |
+| `driver/test_collectives.py`, `driver/rerun_failing.py` | Targeted multi-node NCCL/GDR collective probes and automated rerun driver |
 | `slurm/sweep.sbatch`, `slurm/launch_titan.sh` | Allocation wrapper; per-task SLURM->torch.distributed env mapping, optional `nsys` |
 | `slurm/commbench.sbatch`, `microbench/comm_bench.py` | NCCL latency/bandwidth by op and topology (alpha-beta fit) |
 | `analysis/aggregate.py` | Summary table, crossover plots, decision matrix, scaling efficiency |
 | `analysis/trace_overlap.py` | Exposed-comm / overlap / idle (bubble) from profiler Chrome traces |
+| `analysis/audit_results.py` | Reproducible 11-check audit of `results/` (schema, hardware purity, transport, CUDA-graph fidelity, traces) |
+| `tests/` | End-to-end test suite (`python tests/run_e2e.py`) |
+| `RESULTS_SUMMARY.md`, `AUDIT_SUMMARY.md` | Benchmark results summary and audit report |
 | `env/` | One-time setup + per-session environment |
 
 ## Workflow
@@ -157,12 +160,8 @@ Ran on real Perlmutter A100 nodes (`check_nccl_transport` confirmed Slingshot/OF
 9. **Topology control.** Phase 3 holds world size = 4 and varies placement (1×4, 2×2, 4×1). Each run records the *step's*
    `SLURM_STEP_NODELIST` and NCCL environment (`step_env_rank0.json`): dragonfly group placement changes inter-node bandwidth.
 
-## Known gaps / what to verify first on the machine
-* TorchTitan main needs a recent PyTorch *nightly*; confirm the wheel's CUDA runtime is supported by Perlmutter's driver
-  (`nvidia-smi` on a compute node) or pin a TorchTitan release tag and re-check the recipe imports/fields. `setup_perlmutter.sh`
-  pins the TorchTitan commit and writes `env/requirements.lock.txt`.
-* The Slurm launcher maps `SLURM_PROCID/LOCALID` to `RANK/LOCAL_RANK`; confirm GPU binding on a 1-GPU/node and 4-GPU/node run
-  (`--gpu-bind=none` + `LOCAL_RANK` device selection is assumed).
-* `mfu` is `N/A` if TorchTitan thinks quantization is active (not the case here).
-* Synthetic data is pinned host memory; host-to-device copies still count toward step time. Attention uses `varlen`;
-  `flex` needs per-document metadata and is not part of the sweeps.
+## Environment & Runtime Notes
+* `env/setup_perlmutter.sh` pins the TorchTitan commit and writes `env/requirements.lock.txt` (verified stack: `torch 2.16.0.dev20261028+cu132`, `cuda 13.2`, `nccl 2.32.3`, TorchTitan `c1522ec2`).
+* `slurm/launch_titan.sh` maps `SLURM_PROCID`/`SLURM_LOCALID` to `RANK`/`LOCAL_RANK` and assumes `--gpu-bind=none` + `LOCAL_RANK` device selection on both 1-GPU/node and 4-GPU/node runs.
+* `mfu` reports `N/A` only if TorchTitan detects quantization (not used here).
+* Synthetic data uses pinned host memory (host-to-device copies still count toward step time). Attention uses `varlen`; `flex` requires per-document metadata and is not part of the sweeps.
