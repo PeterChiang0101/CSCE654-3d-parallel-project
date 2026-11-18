@@ -7,11 +7,12 @@
   python analysis/trace_overlap.py results/p6_40gb/*/nsys_rank*.sqlite results/p6_40gb/*/nsys_rank*.nsys-rep
 
 Per GPU (rank) over the captured window:
-  compute_busy  = union of non-NCCL GPU kernels
-  comm_total    = union of NCCL kernels (collective vs p2p split)
-  exposed_comm  = comm time NOT covered by compute  (= what actually blocks progress)
-  overlap_ratio = 1 - exposed_comm / comm_total
-  idle          = window - union(all kernels)       (pipeline bubble proxy for PP)
+  compute_busy      = union of non-NCCL GPU kernels
+  comm_total        = union of NCCL kernels (collective vs p2p split)
+  exposed_comm      = comm time NOT covered by compute  (= what actually blocks progress)
+  overlap_ratio     = 1 - exposed_comm / comm_total
+  idle              = window - union(all kernels)       (kernel-free GPU gaps; near 0 in PP because NCCL SendRecv spin-wait kernels fill the bubble)
+  non_compute_frac  = 1 - compute_busy / window         (captures PP bubble + P2P spin-wait + exposed comm)
 Writes per-rank and per-run CSVs next to the stdout summary (--csv), plus a PP bubble
 validation summary when PP traces are present.
 """
@@ -22,7 +23,6 @@ import pandas as pd
 KERNEL_CATS = {"kernel", "Kernel", "gpu_user_annotation_kernel"}  # kineto 'kernel' category
 MEMCPY_CATS = {"gpu_memcpy", "memcpy", "gpu_memcpy_d2d"}
 RUNTIME_CATS = {"cuda_runtime", "cuda_driver", "Runtime", "Driver"}
-COLL = re.compile(r"AllReduce|AllGather|ReduceScatter|Broadcast|Reduce|AllToAll", re.I)
 P2P_PAT = re.compile(r"SendRecv|Send|Recv", re.I)
 
 
@@ -116,6 +116,7 @@ def _summarize_intervals(comp, coll, p2p, d2d, path: Path, source: str,
         exposed_frac_of_window=exposed / window,
         idle_frac=idle_frac,
         compute_frac=total(C) / window,
+        non_compute_frac=1.0 - (total(C) / window),
         pp=pp,
         pp_microbatches=m if pp > 1 else 1,
         theoretical_bubble_frac=theo_bubble,
@@ -136,11 +137,30 @@ def analyze_chrome(path: Path, d2d_as_p2p: bool = False):
     #      multi-step trace if >=2 steps exist, to avoid profiler warmup overhead).
     #   2. Map CPU launches inside those steps to GPU kernels via Kineto's `correlation`
     #      ID, falling back to timestamp slicing only if correlation IDs are absent.
+    def _step_num(name: str) -> int:
+        m = re.match(r"ProfilerStep#(\d+)", name)
+        return int(m.group(1)) if m else 0
+
+    raw_steps = [
+        e for e in ev
+        if e.get("ph") == "X" and e.get("dur", 0) > 0
+        and str(e.get("name", "")).startswith("ProfilerStep#")
+    ]
+    ua_steps = [e for e in raw_steps if e.get("cat") == "user_annotation"]
+    cand_steps = ua_steps if ua_steps else raw_steps
+    by_name = {}
+    for e in cand_steps:
+        name = str(e.get("name", ""))
+        ts0 = float(e["ts"])
+        ts1 = ts0 + float(e["dur"])
+        if name not in by_name:
+            by_name[name] = [ts0, ts1]
+        else:
+            by_name[name][0] = min(by_name[name][0], ts0)
+            by_name[name][1] = max(by_name[name][1], ts1)
     step_evs = sorted(
-        (e for e in ev
-         if e.get("ph") == "X" and e.get("dur", 0) > 0
-         and str(e.get("name", "")).startswith("ProfilerStep#")),
-        key=lambda e: e["ts"],
+        ({"name": name, "ts": span[0], "dur": span[1] - span[0]} for name, span in by_name.items()),
+        key=lambda e: (_step_num(e["name"]), e["ts"]),
     )
     source = "whole_trace"
     cpu_window_us = None
@@ -152,7 +172,7 @@ def analyze_chrome(path: Path, d2d_as_p2p: bool = False):
         n_steps = len(steady_steps)
         cpu_start = steady_steps[0]["ts"]
         cpu_end = steady_steps[-1]["ts"] + steady_steps[-1]["dur"]
-        cpu_window_us = sum(s["dur"] for s in steady_steps)
+        cpu_window_us = total(merge([[s["ts"], s["ts"] + s["dur"]] for s in steady_steps]))
 
         # Collect correlation IDs launched on CPU during steady_steps
         corrs = set()
@@ -294,7 +314,7 @@ if __name__ == "__main__":
     df = pd.DataFrame(rows)
     df.to_csv(a.csv, index=False)
 
-    cols = ["window_ms", "compute_frac", "exposed_frac_of_window", "overlap_ratio", "idle_frac"]
+    cols = ["window_ms", "compute_frac", "non_compute_frac", "exposed_frac_of_window", "overlap_ratio", "idle_frac"]
     ranked = df.dropna(subset=["rank", "run"]).copy()
     if len(ranked):
         ranked["rank"] = ranked["rank"].astype(int)
@@ -303,12 +323,14 @@ if __name__ == "__main__":
         print(per_rank.to_string())
     print(df.groupby(["run", "profiler"])[cols].agg(["mean", "min", "max"]).round(3).to_string())
 
-    # PP bubble validation summary (Proposal Gap #2): compare measured idle_frac with (p-1)/(m+p-1)
+    # PP bubble validation summary (Proposal Gap #2): compare measured idle_frac & non_compute_frac with (p-1)/(m+p-1).
+    # Note: NCCL SendRecv spin-wait kernels stay resident on GPU during pipeline bubbles, so kernel-free idle_frac is ~0.01-0.03
+    # while non_compute_frac captures the pipeline bubble + P2P spin-wait + exposed comm.
     pp_df = df[df["pp"] > 1].copy()
     if len(pp_df):
-        pp_cols = ["pp", "pp_microbatches", "idle_frac", "theoretical_bubble_frac", "bubble_error", "compute_frac"]
+        pp_cols = ["pp", "pp_microbatches", "idle_frac", "non_compute_frac", "theoretical_bubble_frac", "bubble_error", "compute_frac"]
         pp_summary = pp_df.groupby(["run", "profiler"])[pp_cols].mean().round(4)
         pp_csv = a.csv.replace(".csv", "_pp_bubble.csv")
         pp_summary.to_csv(pp_csv)
-        print("\n=== Pipeline Bubble Validation (measured idle_frac vs theoretical (p-1)/(m+p-1)) ===")
+        print("\n=== Pipeline Bubble Validation (kernel-free idle_frac & non_compute_frac [SendRecv spin-wait + bubble] vs theoretical (p-1)/(m+p-1)) ===")
         print(pp_summary.to_string())

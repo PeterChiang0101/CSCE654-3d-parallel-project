@@ -32,6 +32,22 @@ NCCL_NET_RE = re.compile(r"NCCL INFO Using network (.+?)\s*$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 OOM_PAT = re.compile(r"CUDA out of memory|OutOfMemoryError|out of memory", re.I)
 TERMINAL = {"OK", "OOM", "TIMEOUT"}
+# Probe-verified fix for 4x1 DDP/HSDP NCCL/Slingshot hangs (keeps PHB/GDRDMA enabled).
+DP_4X1_WORKAROUND = "rdvz_xnic2"
+DP_4X1_ENVS = {
+    "rdvz": {
+        "FI_CXI_RDZV_THRESHOLD": "0",
+        "FI_CXI_RDZV_EAGER_SIZE": "0",
+        "FI_CXI_RDZV_GET_MIN": "0",
+    },
+    "rdvz_xnic2": {
+        "FI_CXI_RDZV_THRESHOLD": "0",
+        "FI_CXI_RDZV_EAGER_SIZE": "0",
+        "FI_CXI_RDZV_GET_MIN": "0",
+        "NCCL_CROSS_NIC": "2",
+    },
+    "gdrloc": {"NCCL_NET_GDR_LEVEL": "LOC"},
+}
 
 
 def parse_logs(run_dir: Path, warmup: int, loss_rank: int = 0):
@@ -122,9 +138,11 @@ def parse_logs(run_dir: Path, warmup: int, loss_rank: int = 0):
         out["peak_alloc_gib_max_rank"] = max(m["max_allocated_gib"] for m in mem)
         out["peak_reserved_gib_max_rank"] = max(m["max_reserved_gib"] for m in mem)
         out["peak_alloc_gib_per_rank"] = {m["rank"]: round(m["max_allocated_gib"], 2) for m in mem}
-        devices = {m.get("device_name") for m in mem if m.get("device_name")}
+        devices = sorted({m.get("device_name") for m in mem if m.get("device_name")})
         if devices:
-            out["device_name"] = sorted(devices)[0]
+            out["device_names"] = devices
+            out["device_name"] = (devices[0] if len(devices) == 1
+                                  else f"MIXED ({', '.join(devices)})")
         totals = [m["total_memory_gib"] for m in mem if m.get("total_memory_gib")]
         if totals:
             out["total_memory_gib"] = round(min(totals), 2)
@@ -157,6 +175,8 @@ def classify(run_dir: Path, rc: int, timed_out: bool, parsed: dict, nodes: int,
                        else parsed.get("nccl_socket_seen"))
         if uses_socket:
             return "BAD_NET"
+    if len(parsed.get("device_names") or []) > 1:
+        return "ERROR"
     if not parsed.get("n_steady"):
         return "NO_METRICS"
     return "OK"
@@ -230,21 +250,31 @@ def run_one(spec: dict, out_root: Path, timeout: int, warmup: int, extra_env=Non
     env["MASTER_PORT"] = str(29500 + job_id % 1000 + h)
     pp = int(spec.get("pp", 1))
     tp = int(spec.get("tp", 1))
-    if multi_node_defaults and nodes > 1 and (tp > 1 or pp > 1):
-        # aws-ofi-nccl's GPU-Direct RDMA path hangs on cross-node TP
-        # (all-reduce) and PP (send/recv) with GDR fully on: both abort or hit
-        # the NCCL watchdog.  Forcing the read side through host memory
-        # (NCCL_NET_GDR_READ=0) fixes cross-node PP and TP when >=2 GPUs are
-        # resident per node (2x2, 2x4), but NOT the 1-GPU-per-node TP case
-        # (4x1): that one times out and needs GDR disabled outright
-        # (NCCL_NET_GDR_LEVEL=LOC).  See results/collective_tests.  Do NOT
-        # apply this to FSDP/HSDP yet: that would mix a different transport
-        # into their scaling numbers.
-        if tp > 1 and gpn == 1:
-            # env/perlmutter_env.sh exports LEVEL=PHB, so force, not setdefault.
-            env["NCCL_NET_GDR_LEVEL"] = "LOC"
-        else:
-            env.setdefault("NCCL_NET_GDR_READ", "0")
+    dp_rep = int(spec.get("dp_replicate", 1))
+    dp_sh = int(spec.get("dp_shard", 1))
+    caller_env = extra_env or {}
+    if multi_node_defaults and nodes > 1:
+        if tp > 1 or pp > 1:
+            # aws-ofi-nccl's GPU-Direct RDMA path hangs on cross-node TP
+            # (all-reduce) and PP (send/recv) with GDR fully on: both abort or hit
+            # the NCCL watchdog.  Forcing the read side through host memory
+            # (NCCL_NET_GDR_READ=0) fixes cross-node PP and TP when >=2 GPUs are
+            # resident per node (2x2, 2x4), but NOT the 1-GPU-per-node TP case
+            # (4x1): that one times out and needs GDR disabled outright
+            # (NCCL_NET_GDR_LEVEL=LOC).  See results/collective_tests.
+            if tp > 1 and gpn == 1:
+                # env/perlmutter_env.sh exports LEVEL=PHB, so force unless caller overrode.
+                if "NCCL_NET_GDR_LEVEL" not in caller_env:
+                    env["NCCL_NET_GDR_LEVEL"] = "LOC"
+            else:
+                env.setdefault("NCCL_NET_GDR_READ", "0")
+        elif gpn == 1 and (spec.get("strategy") == "ddp" or dp_rep > 1):
+            # 4x1 DDP (strategy=="ddp", dp_replicate>1) and HSDP (dp_replicate>1, dp_shard>1)
+            # hang under default CXI eager rendezvous + CROSS_NIC=1; forcing rendezvous
+            # (FI_CXI_RDZV_*=0) + NCCL_CROSS_NIC=2 preserves PHB/GDRDMA performance.
+            for k, v in DP_4X1_ENVS[DP_4X1_WORKAROUND].items():
+                if k not in caller_env:
+                    env[k] = v
     schedule = spec.get("pp_schedule", "1F1B")
     loss_rank = ((world // pp) * (pp - 1)
                  if pp > 1 and schedule not in {"ZBVZeroBubble", "DualPipeV"} else 0)
@@ -293,7 +323,6 @@ def run_one(spec: dict, out_root: Path, timeout: int, warmup: int, extra_env=Non
     merged_sw = dict(parsed.pop("mem_sw", None) or {})
     if sw:
         merged_sw.update(sw)
-    dp_rep, dp_sh = int(spec.get("dp_replicate", 1)), int(spec.get("dp_shard", 1))
     dp_impl = ("hsdp" if dp_rep > 1 and dp_sh > 1 else
                {"ddp": "fsdp2_replicate_only",
                 "fsdp": "fsdp2_shard"}.get(spec.get("strategy"), "n/a"))
@@ -305,13 +334,20 @@ def run_one(spec: dict, out_root: Path, timeout: int, warmup: int, extra_env=Non
                sw=merged_sw,
                dp_impl=dp_impl)
     if status != "OK":
-        res["failure_reason"] = {
-            "OOM": "CUDA out of memory in rank log",
-            "TIMEOUT": f"exceeded {timeout}s",
-            "ERROR": f"process exit code {rc}",
-            "NO_METRICS": f"no step logged after warmup={warmup}",
-            "BAD_NET": f"multi-node NCCL used TCP sockets (nccl_net={parsed.get('nccl_net')})",
-        }[status]
+        devs = parsed.get("device_names") or []
+        if status == "ERROR" and len(devs) > 1:
+            reason = (f"mixed GPU hardware across ranks: {devs}"
+                      if rc == 0 and not timed_out
+                      else f"process exit code {rc} (mixed GPU hardware: {devs})")
+        else:
+            reason = {
+                "OOM": "CUDA out of memory in rank log",
+                "TIMEOUT": f"exceeded {timeout}s",
+                "ERROR": f"process exit code {rc}",
+                "NO_METRICS": f"no step logged after warmup={warmup}",
+                "BAD_NET": f"multi-node NCCL used TCP sockets (nccl_net={parsed.get('nccl_net')})",
+            }[status]
+        res["failure_reason"] = reason
     step_env_file = run_dir / "step_env_rank0.json"
     if step_env_file.exists():
         try:
@@ -414,7 +450,8 @@ def main():
     terminal = TERMINAL - ({"TIMEOUT"} if a.retry_timeouts else set())
     done, stale = set(), 0
     if not a.force:
-        for r in read_jsonl(rj):
+        latest = {r["name"]: r for r in read_jsonl(rj) if "name" in r}
+        for r in latest.values():
             if r.get("status") not in terminal:
                 continue
             if sw and not a.accept_stale_env and r.get("sw") != sw:

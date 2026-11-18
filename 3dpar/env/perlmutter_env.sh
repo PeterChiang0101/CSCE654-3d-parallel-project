@@ -10,7 +10,7 @@ module load python            # NERSC python module (any >=3.11; check `module a
 source "$VENV/bin/activate"
 
 export PYTHONPATH="$REPO_ROOT:$TORCHTITAN_ROOT:${PYTHONPATH:-}"
-export PYTORCH_ALLOC_CONF=expandable_segments:True   # same as torchtitan's run_train.sh
+export PYTORCH_ALLOC_CONF="${PYTORCH_ALLOC_CONF:-expandable_segments:True}"   # same as torchtitan's run_train.sh
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN}                # set INFO once and confirm the OFI/libfabric net is used
 
 # --- Slingshot-11 / NCCL transport -------------------------------------------
@@ -49,7 +49,7 @@ export FI_CXI_RDZV_PROTO="${FI_CXI_RDZV_PROTO:-alt_read}"
 
 # Verify the transport on a *2-node* smoke run (intra-node 1x4 runs use NVLink/SHM
 # and never initialize NET, so a 1-node log cannot verify Slingshot):
-#   salloc -N 2 -C gpu -q interactive -t 00:30:00 --gpus-per-node=4 -A <acct>_g
+#   salloc -N 2 -C "gpu&hbm40g" -q interactive -t 00:30:00 --gpus-per-node=4 -A <acct>_g
 #   NCCL_DEBUG=INFO python driver/run_sweep.py --sweep smoke --only smoke2n --out results/smoke_40gb
 #   check_nccl_transport results/smoke_40gb/smoke2n_ddp/rank0.log
 check_nccl_transport() {

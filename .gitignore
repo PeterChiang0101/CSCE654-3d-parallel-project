@@ -1,36 +1,73 @@
-# ---- Python ----
+# ---- Python & test caches ----
 __pycache__/
 *.py[cod]
+*$py.class
+*.so
 *.egg-info/
+.eggs/
+build/
+dist/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
 .ipynb_checkpoints/
 
-# ---- local environments / editors ----
+# ---- Local environments, editors, OS & indexing/agent tools ----
 .venv/
 venv/
 .env
+.env.*
 .vscode/
 .idea/
+*.swp
+*.swo
+*~
 .DS_Store
+Thumbs.db
+.codegraph/
+.agents/
 
-# ---- run artifacts ----
+# ---- Benchmark & run artifacts ----
 # Sweeps write one directory per config here: rank logs, spec.json,
 # mem_rank*.json, step_env_rank0.json, profiler traces, result summaries.
 results/
+results_archive/
+results_*/
 # analysis/aggregate.py default output, and the recipe's default dump_folder
 # figs/
 outputs/
+outputs_*/
+titan_out/
+comm_traces/
+structured_logs/
+
+# ---- Slurm & crash logs ----
 # Slurm stdout/stderr (sbatch -o slurm-%x-%j.out, slurm-comm-%j.out)
 slurm-*.out
+slurm-*.err
+slurm*.out
+slurm*.err
+core
+core.*
+hs_err_pid*
+
+# ---- Profiler & compiler caches ----
 # nsys / torch profiler / compile caches
 *.nsys-rep
 *.ncu-rep
+*.qdrep
 *.sqlite
 torch_compile_debug/
+.triton/
+.inductor_cache/
 
-# ---- generated environment records ----
+# ---- Generated environment records ----
 # env/setup_perlmutter.sh overwrites these on every machine; the authoritative
 # per-result-set copy is written by slurm/sweep.sbatch into <results>/env/.
 3dpar/env/*.txt

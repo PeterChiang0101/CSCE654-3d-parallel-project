@@ -20,12 +20,20 @@ therefore resumes without mixing hardware generations.  If the chosen
 workaround fails during the refresh, the next candidate is tried automatically.
 Use --force-probe / --force-refresh to redo rows.
 
-The default --cells is the 40 GB p3 set, so run this on 40 GB nodes.  Refresh
-the all-80 GB p4s_tp_2x4 cell in a separate 80 GB allocation:
+The default --cells is the 40 GB p3 set, so run this on 40 GB nodes (`-C "gpu&hbm40g"`).
+Refresh the all-80 GB p4s_tp_2x4 cell in a separate 80 GB allocation (`-C "gpu&hbm80g"`).
+Use `-q debug` (`<=30m`) or `salloc -q interactive -t 02:00:00` (`<=2h`); use `-q regular`
+only when `debug` and `interactive` cannot finish the job:
 
-  sbatch -A m5421_g slurm/rerun_failing.sbatch                    # p3, 40 GB
-  sbatch -A m5421_g -C "gpu&hbm80g" slurm/rerun_failing.sbatch \
-      --cells p4s_tp_2x4 --refresh-only                           # p4s, 80 GB
+  sbatch -A m5421_g -q debug -t 00:30:00 -C "gpu&hbm40g" slurm/rerun_failing.sbatch --probe-only
+  salloc -N 4 -C "gpu&hbm40g" -q interactive -t 02:00:00 --gpus-per-node=4 -A m5421_g \
+      python driver/rerun_failing.py                              # p3, 40 GB
+  salloc -N 2 -C "gpu&hbm80g" -q interactive -t 00:30:00 --gpus-per-node=4 -A m5421_g \
+      python driver/rerun_failing.py --cells p4s_tp_2x4 --refresh-only  # p4s, 80 GB
+
+Note: `4x1` DDP/HSDP workarounds are handled directly in `driver/run_sweep.py`
+(`multi_node_defaults=True`); re-running `p3_4x1_40gb` / `p6_40gb` via `run_sweep.py`
+ensures uniform transport across all repeats.
 
 --dry-run prints the plan.
 
@@ -93,22 +101,45 @@ def load_probe_rows(path):
     return rows
 
 
+# Keys pre-exported by env/perlmutter_env.sh (absent keys default to unset).
+ENV_DEFAULTS = {"NCCL_NET_GDR_LEVEL": "PHB"}
+
+
 def same_env(row, env):
     have = (row.get("step_env") or {}).get("nccl_env") or {}
-    return all(have.get(k) == v for k, v in env.items())
+    if not all(have.get(k) == v for k, v in env.items()):
+        return False
+    all_keys = {k for _, e in CANDIDATES for k in e}
+    for k in all_keys - set(env):
+        if k in ENV_DEFAULTS:
+            if have.get(k) not in (None, ENV_DEFAULTS[k]):
+                return False
+        elif k in have:
+            return False
+    return True
 
 
 def candidate_of(row):
-    for cand, env in CANDIDATES:
+    ordered = sorted(CANDIDATES, key=lambda c: -len(c[1]))
+    w = row.get("workaround")
+    for cand, env in ordered:
+        if w == cand and same_env(row, env):
+            return cand
+    for cand, env in ordered:
         if same_env(row, env):
             return cand
     return None
 
 
 def already_refreshed(row, sw, want_hw):
+    devs = row.get("device_names")
+    if devs is not None:
+        hw_ok = len(devs) == 1 and want_hw in devs[0]
+    else:
+        hw_ok = want_hw in (row.get("device_name") or "")
     return (row.get("status") == "OK"
             and (not sw or row.get("sw") == sw)
-            and want_hw in (row.get("device_name") or "")
+            and hw_ok
             and candidate_of(row) is not None)
 
 

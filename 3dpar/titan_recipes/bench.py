@@ -195,6 +195,7 @@ def bench_llama3_1b() -> Trainer.Config:
             steps=s.steps,
             dtype=s.dtype,
             mixed_precision_param="bfloat16",
+            disable_cuda_graphs=(not s.cudagraph),
         ),
         dataloader=SyntheticDataLoader.Config(
             vocab_size=decoder_vocab_size(model),
@@ -219,23 +220,14 @@ def bench_llama3_1b() -> Trainer.Config:
 
     candidates = [cfg, cfg.training, cfg.parallelism, cfg.model, getattr(cfg, "compile", None)]
     _set_feature_flag(candidates, ("compile", "enable_compile", "compile_config"), s.compile)
-    _set_feature_flag(
-        candidates,
-        ("cuda_graph", "cudagraph", "enable_cuda_graph", "enable_cudagraph", "cuda_graph_config"),
-        s.cudagraph,
-    )
+    cfg.training.disable_cuda_graphs = not s.cudagraph
+    if not s.cudagraph:
+        cfg.optim.enable_cuda_graph = False
+        cfg.training.cuda_graph_per_microbatch_group = False
     if not s.compile:
         try:
             import torch._dynamo
             torch._dynamo.config.disable = True
-        except Exception:
-            pass
-    if not s.cudagraph:
-        try:
-            import torchtitan.distributed.cuda_graph as cg_mod
-            for fn_name in ("maybe_record_cuda_graph", "apply_cuda_graph", "wrap_cuda_graph"):
-                if hasattr(cg_mod, fn_name):
-                    setattr(cg_mod, fn_name, lambda x, *a, **kw: x)
         except Exception:
             pass
     return cfg

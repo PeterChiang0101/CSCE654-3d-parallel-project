@@ -14,6 +14,10 @@ else
   export MASTER_ADDR=${MASTER_ADDR:-127.0.0.1}
 fi
 export MASTER_PORT=${MASTER_PORT:-29500}
+# Skip slow Python stack-trace symbolization during NCCL watchdog dumps (avoids
+# 15s hang in FlightRecorderHook) and use the non-deprecated FR timeout flag.
+export TORCH_INCLUDE_STACK_TRACE="${TORCH_INCLUDE_STACK_TRACE:-0}"
+export TORCH_FR_DUMP_ON_TIMEOUT="${TORCH_FR_DUMP_ON_TIMEOUT:-1}"
 cd "$TORCHTITAN_ROOT" || exit 2          # tokenizer assets are resolved relative to the repo root
 mkdir -p "$RUN_DIR"
 
